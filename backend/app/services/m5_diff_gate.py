@@ -9,6 +9,7 @@ from app.models.schemas import (
     DiffResponse,
     RequirementNode,
     RequirementRevision,
+    RequirementState,
     ScopeDiffLine,
     ScopeDiffProposal,
     SharedProjectContext,
@@ -98,6 +99,36 @@ def compute_diff_from_context(context: SharedProjectContext) -> ScopeDiffProposa
     )
 
 
+_RESTORABLE_STATES: frozenset[str] = frozenset({"Confirmed", "Unclear", "Missing"})
+
+
+def infer_previous_state(
+    requirement: RequirementNode,
+    context: SharedProjectContext,
+    conflict: ConflictCard | None = None,
+) -> RequirementState:
+    """Determine the requirement state that existed before a Conflict lock was applied."""
+    if (
+        conflict is not None
+        and conflict.previous_state is not None
+        and conflict.previous_state in _RESTORABLE_STATES
+    ):
+        return conflict.previous_state
+    for revision in reversed(requirement.history):
+        if revision.state in _RESTORABLE_STATES:
+            return revision.state
+    for snapshot in reversed(context.snapshots):
+        snap_req = next(
+            (r for r in snapshot.requirements if r.requirement_id == requirement.requirement_id),
+            None,
+        )
+        if snap_req is not None and snap_req.state in _RESTORABLE_STATES:
+            return snap_req.state
+    if requirement.approval_status == "Approved":
+        return "Confirmed"
+    return "Unclear"
+
+
 def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
     """Module 5: 8-step Scope-as-a-Pull-Request diff computation & human approval gate."""
     ctx = req.project_context
@@ -128,10 +159,13 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
     new_activities: list[ActivityEntry] = list(ctx.activity_log)
 
     if gate.action == "KeepPrevious":
-        # Reject staged changes, preserve previous approved state, restore Conflicted -> Confirmed if kept
+        # Reject staged changes, preserve previous approved state, and restore the pre-conflict state.
+        open_primary_cards: dict[str, ConflictCard] = {}
         restored_conflicts: list[ConflictCard] = []
         for c in new_conflicts:
             if c.status == "Open":
+                if c.affected_requirement_ids:
+                    open_primary_cards.setdefault(c.affected_requirement_ids[0], c)
                 restored_conflicts.append(
                     c.model_copy(
                         update={
@@ -147,8 +181,11 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
 
         restored_reqs: list[RequirementNode] = []
         for r in new_reqs:
-            if r.state == "Conflict" and r.approval_status == "Approved":
-                restored_reqs.append(r.model_copy(update={"state": "Confirmed"}))
+            if r.state == "Conflict":
+                restored_state = infer_previous_state(
+                    r, ctx, open_primary_cards.get(r.requirement_id)
+                )
+                restored_reqs.append(r.model_copy(update={"state": restored_state}))
             else:
                 restored_reqs.append(r)
 
@@ -180,13 +217,35 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
 
     if gate.action == "RequestClarification":
         clarified_reqs: list[RequirementNode] = []
+        clarified_conflicts: list[ConflictCard] = []
         target_ids = set(gate.approved_req_ids) | set(gate.rejected_req_ids)
         for c in new_conflicts:
             if c.status == "Open":
                 target_ids.update(c.affected_requirement_ids)
+                clarified_conflicts.append(
+                    c.model_copy(
+                        update={
+                            "status": "Resolved",
+                            "resolution_choice": "RequestClarification",
+                            "resolved_by": gate.reviewer,
+                            "resolved_at": now,
+                        }
+                    )
+                )
+            else:
+                clarified_conflicts.append(c)
         for r in new_reqs:
             if r.requirement_id in target_ids:
-                clarified_reqs.append(r.model_copy(update={"approval_status": "NeedsClarification"}))
+                if r.state == "Conflict":
+                    clarified_reqs.append(
+                        r.model_copy(
+                            update={"state": "Unclear", "approval_status": "NeedsClarification"}
+                        )
+                    )
+                else:
+                    clarified_reqs.append(
+                        r.model_copy(update={"approval_status": "NeedsClarification"})
+                    )
             else:
                 clarified_reqs.append(r)
         clar_diff = diff.model_copy(
@@ -196,6 +255,7 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
             update={
                 "updated_at": now,
                 "requirements": clarified_reqs,
+                "conflicts": clarified_conflicts,
                 "pending_diff": clar_diff,
                 "activity_log": [
                     *new_activities,
@@ -230,6 +290,7 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
     # Step 6: Resolve Conflicts explicitly
     line_by_req = {l.requirement_id: l for l in diff.lines}
     req_by_id = {r.requirement_id: r for r in new_reqs}
+    clarification_ids: set[str] = set()
 
     for idx, c in enumerate(new_conflicts):
         if c.status == "Open" and c.conflict_id in res_map:
@@ -265,8 +326,9 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
                         }
                     )
                 elif res.resolution == "KeepApproved":
+                    restored_state = infer_previous_state(cur_req, ctx, c)
                     req_by_id[primary_id] = cur_req.model_copy(
-                        update={"state": "Confirmed", "approval_status": "Approved"}
+                        update={"state": restored_state}
                     )
                 elif res.resolution == "MergeCustom":
                     merged_txt = (res.custom_merged_text or "").strip()
@@ -298,8 +360,13 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
                         }
                     )
                 else:  # RequestClarification
+                    if primary_id:
+                        clarification_ids.add(primary_id)
                     req_by_id[primary_id] = cur_req.model_copy(
-                        update={"approval_status": "NeedsClarification"}
+                        update={
+                            "approval_status": "NeedsClarification",
+                            "state": "Unclear" if cur_req.state == "Conflict" else cur_req.state,
+                        }
                     )
 
             new_conflicts[idx] = c.model_copy(
@@ -329,7 +396,8 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
     approved_set = set(gate.approved_req_ids)
     rejected_set = set(gate.rejected_req_ids)
 
-    # Handle explicit approvals for staged additions / modifications
+    # Handle only explicitly approved staged additions / modifications / removals.
+    # An empty approved_req_ids list must never imply "approve everything".
     for line in diff.lines:
         rid = line.requirement_id
         if rid in rejected_set:
@@ -338,7 +406,7 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
             continue
 
         if line.change_type == "added":
-            if (not approved_set or rid in approved_set) and rid in proposed_map:
+            if rid in approved_set and rid in proposed_map:
                 added_node = proposed_map[rid]
                 if not added_node.quote_verified and added_node.state != "Missing":
                     raise ValidationConflictError(
@@ -348,7 +416,7 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
                 req_by_id[rid] = added_node.model_copy(
                     update={"state": "Confirmed", "approval_status": "Approved"}
                 )
-        elif line.change_type == "modified" and rid in proposed_map and (not approved_set or rid in approved_set):
+        elif line.change_type == "modified" and rid in approved_set and rid in proposed_map:
             prop_node = proposed_map[rid]
             if not prop_node.quote_verified and prop_node.state != "Missing":
                 raise ValidationConflictError(
@@ -376,11 +444,13 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
                     "history": [*(cur.history if cur else []), rev],
                 }
             )
-        elif line.change_type == "removed" and (not approved_set or rid in approved_set):
+        elif line.change_type == "removed" and rid in approved_set:
             req_by_id.pop(rid, None)
 
     # Also apply explicit direct approvals requested on unchanged/pending confirmed items
     for rid in approved_set:
+        if rid in clarification_ids:
+            continue
         if rid in req_by_id:
             r = req_by_id[rid]
             if r.approval_status != "Approved":
@@ -402,6 +472,91 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
     new_version = ctx.version + 1
     merged_diff = diff.model_copy(update={"workflow_stage": "Merged", "proposed_version": new_version})
 
+    # Preserve unselected staged additions/modifications/removals so a partial merge
+    # leaves remaining work available for subsequent review instead of discarding it.
+    resolved_conflict_ids = {
+        c.conflict_id for c in new_conflicts if c.status == "Resolved"
+    }
+
+    def _line_resolved(line: ScopeDiffLine) -> bool:
+        rid = line.requirement_id
+        if rid in rejected_set:
+            return True
+        if line.change_type in ("added", "modified"):
+            return rid in approved_set and rid in proposed_map
+        if line.change_type == "removed":
+            return rid in approved_set
+        if line.change_type == "conflicting":
+            return bool(line.conflict_id and line.conflict_id in resolved_conflict_ids)
+        return True
+
+    remaining_staged_lines = [
+        line
+        for line in diff.lines
+        if line.change_type in ("added", "modified", "removed", "conflicting")
+        and not _line_resolved(line)
+    ]
+
+    pending_remaining: ScopeDiffProposal | None = None
+    if remaining_staged_lines:
+        remaining_line_ids = {l.requirement_id for l in remaining_staged_lines}
+        proposed_requirements_map = {
+            r.requirement_id: r.model_copy(deep=True) for r in merged_reqs
+        }
+        for line in remaining_staged_lines:
+            rid = line.requirement_id
+            if line.change_type in ("added", "modified") and rid in proposed_map:
+                proposed_requirements_map[rid] = proposed_map[rid].model_copy(deep=True)
+            elif line.change_type == "removed":
+                proposed_requirements_map.pop(rid, None)
+
+        remaining_lines = list(remaining_staged_lines)
+        for r in merged_reqs:
+            if r.requirement_id in remaining_line_ids:
+                continue
+            remaining_lines.append(
+                ScopeDiffLine(
+                    requirement_id=r.requirement_id,
+                    title=r.title,
+                    change_type="unchanged",
+                    previous_text=r.description,
+                    proposed_text=r.description,
+                    previous_state=r.state,
+                    proposed_state=r.state,
+                    source_quote=r.source_quote,
+                    quote_verified=r.quote_verified,
+                    downstream_impact=[],
+                )
+            )
+
+        remaining_summary = {
+            "added": sum(1 for l in remaining_lines if l.change_type == "added"),
+            "modified": sum(1 for l in remaining_lines if l.change_type == "modified"),
+            "removed": sum(1 for l in remaining_lines if l.change_type == "removed"),
+            "conflicting": sum(1 for l in remaining_lines if l.change_type == "conflicting"),
+            "unchanged": sum(1 for l in remaining_lines if l.change_type == "unchanged"),
+        }
+        pending_remaining = ScopeDiffProposal(
+            diff_id=f"DIFF-{new_version + 1:02d}",
+            base_version=new_version,
+            proposed_version=new_version + 1,
+            source_input_id=diff.source_input_id,
+            workflow_stage="DiffGenerated",
+            lines=remaining_lines,
+            summary=remaining_summary,
+            proposed_requirements=sorted(
+                proposed_requirements_map.values(), key=lambda r: r.requirement_id
+            ),
+        )
+
+    summary_parts = [f"Merged Scope Diff {diff.diff_id} -> v{new_version}."]
+    if remaining_staged_lines:
+        summary_parts.append(
+            f"{len(remaining_staged_lines)} staged change(s) preserved for review."
+        )
+    if gate.note:
+        summary_parts.append(gate.note)
+
     updated_ctx = ctx.model_copy(
         update={
             "version": new_version,
@@ -409,13 +564,13 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
             "requirements": merged_reqs,
             "conflicts": new_conflicts,
             "decisions": new_decisions,
-            "pending_diff": None,
+            "pending_diff": pending_remaining,
             "activity_log": [
                 *new_activities,
                 ActivityEntry(
                     activity_id=f"ACT-{len(new_activities) + 1:03d}",
                     module="M5 Approval Gate",
-                    summary=f"Merged Scope Diff {diff.diff_id} -> v{new_version}. {gate.note}".strip(),
+                    summary=" ".join(summary_parts),
                     actor=gate.reviewer,
                 ),
             ],

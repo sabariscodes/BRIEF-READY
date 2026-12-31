@@ -64,9 +64,9 @@ async def run_m1_classification(
     used_ids = {r.requirement_id for r in existing_reqs}
     next_seq = len(existing_reqs) + 1
 
-    def alloc_id(candidate: str | None) -> str:
+    def alloc_id(candidate: Any) -> str:
         nonlocal next_seq
-        if candidate and candidate.strip() and candidate.strip() not in used_ids:
+        if isinstance(candidate, str) and candidate.strip() and candidate.strip() not in used_ids:
             val = candidate.strip()
             used_ids.add(val)
             return val
@@ -91,8 +91,18 @@ async def run_m1_classification(
         state_raw = str(item.get("state") or "Unclear").strip()
         state: RequirementState = state_raw if state_raw in _VALID_STATES else "Unclear"  # type: ignore[assignment]
         source_quote = str(item.get("source_quote") or "").strip()
-        deps = [str(d).strip() for d in (item.get("depends_on") or []) if str(d).strip()]
-        amb_terms = [str(t).strip() for t in (item.get("ambiguous_terms") or []) if str(t).strip()]
+        raw_deps = item.get("depends_on")
+        deps = (
+            [str(d).strip() for d in raw_deps if str(d).strip()]
+            if isinstance(raw_deps, list)
+            else []
+        )
+        raw_amb_terms = item.get("ambiguous_terms")
+        amb_terms = (
+            [str(t).strip() for t in raw_amb_terms if str(t).strip()]
+            if isinstance(raw_amb_terms, list)
+            else []
+        )
 
         scr, tbl = _infer_base_footprint(cat, desc)
         node = RequirementNode(

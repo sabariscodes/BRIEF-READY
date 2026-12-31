@@ -31,16 +31,22 @@ def _clamp_score(val: Any, default: float = 6.5) -> float:
     return round(min(10.0, max(0.0, num)), 2)
 
 
+def _str_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(x).strip() for x in value if str(x).strip()]
+
+
 def _parse_reading_option(label: str, raw: dict[str, Any]) -> ReadingOption:
     return ReadingOption(
         label=label,  # type: ignore[arg-type]
         interpretation_title=str(raw.get("interpretation_title") or f"Reading {label}").strip(),
         summary=str(raw.get("summary") or "").strip(),
-        implied_functionality=[str(x).strip() for x in (raw.get("implied_functionality") or []) if str(x).strip()],
-        scope_inclusions=[str(x).strip() for x in (raw.get("scope_inclusions") or []) if str(x).strip()],
-        scope_exclusions=[str(x).strip() for x in (raw.get("scope_exclusions") or []) if str(x).strip()],
-        dependencies=[str(x).strip() for x in (raw.get("dependencies") or []) if str(x).strip()],
-        assumptions=[str(x).strip() for x in (raw.get("assumptions") or []) if str(x).strip()],
+        implied_functionality=_str_list(raw.get("implied_functionality")),
+        scope_inclusions=_str_list(raw.get("scope_inclusions")),
+        scope_exclusions=_str_list(raw.get("scope_exclusions")),
+        dependencies=_str_list(raw.get("dependencies")),
+        assumptions=_str_list(raw.get("assumptions")),
     )
 
 
@@ -56,7 +62,9 @@ def evaluate_alternatives_deterministic(
     w = weights.normalized()
 
     def build_alt(opt_key: str, opt_label: str, raw: dict[str, Any] | None, scr_delta: int, tbl_delta: int) -> AlternativeComparison:
-        raw_scores = (raw or {}).get("scores") or {}
+        raw_scores = (raw or {}).get("scores")
+        if not isinstance(raw_scores, dict):
+            raw_scores = {}
         # Deterministic graph penalties/bonuses blended with qualitative inputs
         base_dep_score = max(2.5, round(10.0 - (scr_delta + tbl_delta) * 0.45, 2))
         scores = {
@@ -76,8 +84,8 @@ def evaluate_alternatives_deterministic(
                 (raw or {}).get("trade_off_explanation")
                 or f"{opt_label}: +{scr_delta} screens, +{tbl_delta} DB tables from requirement graph."
             ),
-            risks=[str(x) for x in ((raw or {}).get("risks") or [])],
-            benefits=[str(x) for x in ((raw or {}).get("benefits") or [])],
+            risks=_str_list((raw or {}).get("risks")),
+            benefits=_str_list((raw or {}).get("benefits")),
         )
 
     alt_a = build_alt(
@@ -175,10 +183,12 @@ async def generate_interpretation_for_requirement(
         scope_strip=strip,
         review_status="Pending",
     )
+    advisory_rec = raw.get("advisory_recommendation")
+    advisory_rat = raw.get("advisory_rationale")
     return (
         interp,
         raw_a,
         raw_b,
-        raw.get("advisory_recommendation"),
-        raw.get("advisory_rationale"),
+        str(advisory_rec) if advisory_rec is not None else None,
+        str(advisory_rat) if advisory_rat is not None else None,
     )

@@ -6,6 +6,7 @@ import { ProjectProvider } from '../context/ProjectContext';
 import { AppRoutes } from '../App';
 import * as apiClient from '../api/client';
 import { buildSeedDemoProject } from '../data/seedDemoProject';
+import type { ScopeDiffLine, ScopeDiffProposal } from '../types/briefready';
 
 vi.mock('../api/client', async () => {
   const actual = await vi.importActual<typeof import('../api/client')>('../api/client');
@@ -31,6 +32,23 @@ function renderApp(initialPath = '/') {
       </MemoryRouter>
     </ProjectProvider>
   );
+}
+
+function makeDiffLine(
+  overrides: Partial<ScopeDiffLine> &
+    Pick<ScopeDiffLine, 'requirement_id' | 'title' | 'change_type'>
+): ScopeDiffLine {
+  return {
+    previous_text: null,
+    proposed_text: null,
+    previous_state: null,
+    proposed_state: null,
+    source_quote: '',
+    quote_verified: true,
+    downstream_impact: [],
+    conflict_id: null,
+    ...overrides,
+  };
 }
 
 describe('BriefReady Frontend Application', () => {
@@ -213,8 +231,205 @@ describe('BriefReady Frontend Application', () => {
     await user.click(screen.getByRole('link', { name: /Scope Diff & Approval/i }));
     await user.click(screen.getByRole('button', { name: /Compute \/ Refresh Scope Diff/i }));
     await waitFor(() => {
-      expect(screen.getByText(/^DIFF-04$/)).toBeInTheDocument();
+      expect(screen.getByText(/^DIFF-04$/i)).toBeInTheDocument();
       expect(screen.getByText(/Source Verified/)).toBeInTheDocument();
     });
+  });
+
+  it('restores pending diff selections after reload, warns when none selected, and blocks empty merges', async () => {
+    const user = userEvent.setup();
+    const demo = buildSeedDemoProject();
+    const pendingDiff: ScopeDiffProposal = {
+      diff_id: 'DIFF-07',
+      base_version: 2,
+      proposed_version: 3,
+      created_at: new Date().toISOString(),
+      source_input_id: 'IN-02',
+      workflow_stage: 'InReview',
+      lines: [
+        makeDiffLine({
+          requirement_id: 'REQ-01',
+          title: 'Storefront',
+          change_type: 'modified',
+          previous_text: 'Old storefront',
+          proposed_text: 'New storefront',
+          previous_state: 'Confirmed',
+          proposed_state: 'Confirmed',
+          source_quote: 'modern e-commerce website',
+        }),
+        makeDiffLine({
+          requirement_id: 'REQ-02',
+          title: 'Checkout',
+          change_type: 'conflicting',
+          previous_text: 'Guest checkout',
+          proposed_text: 'Account checkout',
+          previous_state: 'Confirmed',
+          proposed_state: 'Conflict',
+          source_quote: 'simple checkout process',
+          conflict_id: 'CONF-01',
+        }),
+        makeDiffLine({
+          requirement_id: 'REQ-05',
+          title: 'Performance',
+          change_type: 'unchanged',
+          previous_text: 'Fast delivery',
+          proposed_text: 'Fast delivery',
+          previous_state: 'Confirmed',
+          proposed_state: 'Confirmed',
+          source_quote: 'fast delivery',
+        }),
+      ],
+      summary: { added: 0, modified: 1, removed: 0, conflicting: 1, unchanged: 1 },
+      proposed_requirements: demo.requirements,
+      clarification_note: null,
+    };
+    demo.pending_diff = pendingDiff;
+    window.localStorage.setItem('briefready.projects.v1', JSON.stringify([demo]));
+    window.localStorage.setItem('briefready.active_project_id.v1', demo.project_id);
+
+    renderApp('/diff');
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Select REQ-01')).toBeChecked();
+    });
+    expect(screen.queryByLabelText('Select REQ-02')).not.toBeInTheDocument();
+    expect(screen.getByText(/1 of 1 staged change\(s\) selected for approval/i)).toBeInTheDocument();
+    const mergeButton = screen.getByRole('button', { name: /^Approve Merge$/i });
+    expect(mergeButton).not.toBeDisabled();
+
+    await user.click(screen.getByLabelText('Select REQ-01'));
+    await waitFor(() => {
+      expect(screen.getByLabelText('Select REQ-01')).not.toBeChecked();
+    });
+    expect(screen.getByText(/No changes selected/i)).toBeInTheDocument();
+    expect(mergeButton).toBeDisabled();
+
+    await user.click(mergeButton);
+    expect(mockedClient.runDiffGate).not.toHaveBeenCalled();
+  });
+
+  it('preserves unselected staged changes after a partial merge and re-selects remaining work', async () => {
+    const user = userEvent.setup();
+    const demo = buildSeedDemoProject();
+    const pendingDiff: ScopeDiffProposal = {
+      diff_id: 'DIFF-08',
+      base_version: 2,
+      proposed_version: 3,
+      created_at: new Date().toISOString(),
+      source_input_id: 'IN-02',
+      workflow_stage: 'InReview',
+      lines: [
+        makeDiffLine({
+          requirement_id: 'REQ-01',
+          title: 'Storefront',
+          change_type: 'modified',
+          previous_text: 'Old storefront',
+          proposed_text: 'New storefront',
+          previous_state: 'Confirmed',
+          proposed_state: 'Confirmed',
+          source_quote: 'modern e-commerce website',
+        }),
+        makeDiffLine({
+          requirement_id: 'REQ-04',
+          title: 'Email order receipts',
+          change_type: 'added',
+          proposed_text: 'Send email order receipts after purchase.',
+          proposed_state: 'Confirmed',
+          source_quote: 'email order receipts',
+        }),
+      ],
+      summary: { added: 1, modified: 1, removed: 0, conflicting: 0, unchanged: 0 },
+      proposed_requirements: demo.requirements,
+      clarification_note: null,
+    };
+    demo.pending_diff = pendingDiff;
+    window.localStorage.setItem('briefready.projects.v1', JSON.stringify([demo]));
+    window.localStorage.setItem('briefready.active_project_id.v1', demo.project_id);
+
+    const remainingDiff: ScopeDiffProposal = {
+      diff_id: 'DIFF-09',
+      base_version: 3,
+      proposed_version: 4,
+      created_at: new Date().toISOString(),
+      source_input_id: 'IN-02',
+      workflow_stage: 'DiffGenerated',
+      lines: [
+        makeDiffLine({
+          requirement_id: 'REQ-04',
+          title: 'Email order receipts',
+          change_type: 'added',
+          proposed_text: 'Send email order receipts after purchase.',
+          proposed_state: 'Confirmed',
+          source_quote: 'email order receipts',
+        }),
+        makeDiffLine({
+          requirement_id: 'REQ-01',
+          title: 'Storefront',
+          change_type: 'unchanged',
+          previous_text: 'New storefront',
+          proposed_text: 'New storefront',
+          previous_state: 'Confirmed',
+          proposed_state: 'Confirmed',
+          source_quote: 'modern e-commerce website',
+        }),
+      ],
+      summary: { added: 1, modified: 0, removed: 0, conflicting: 0, unchanged: 1 },
+      proposed_requirements: demo.requirements,
+      clarification_note: null,
+    };
+
+    mockedClient.runDiffGate.mockResolvedValue({
+      project_context: { ...demo, version: 3, pending_diff: remainingDiff },
+      scope_diff: { ...pendingDiff, workflow_stage: 'Merged', proposed_version: 3 },
+      snapshot_created: {
+        version: 3,
+        timestamp: new Date().toISOString(),
+        trigger_action: 'M5_APPROVE_MERGE',
+        summary: 'Merged partial changes',
+        requirements: demo.requirements,
+        interpretations: demo.interpretations,
+        decisions: [],
+        conflicts: [],
+        bqs_score: 70,
+        assumption_unconfirmed_pct: 40,
+      },
+      bqs: { total_score: 70, components: [], guardrail_note: 'Note' },
+      assumption_meter: {
+        unconfirmed_percentage: 40,
+        confirmed_percentage: 60,
+        unresolved_count: 2,
+        total_count: 5,
+        high_blocking_unresolved: [],
+      },
+    });
+
+    renderApp('/diff');
+    await waitFor(() => {
+      expect(screen.getByLabelText('Select REQ-04')).toBeChecked();
+    });
+
+    await user.click(screen.getByLabelText('Select REQ-04'));
+    await waitFor(() => {
+      expect(screen.getByLabelText('Select REQ-04')).not.toBeChecked();
+    });
+
+    await user.click(screen.getByRole('button', { name: /^Approve Merge$/i }));
+    await waitFor(() => {
+      expect(mockedClient.runDiffGate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'apply_gate',
+          gate_decision: expect.objectContaining({
+            action: 'ApproveMerge',
+            approved_req_ids: ['REQ-01'],
+          }),
+        })
+      );
+      expect(screen.getByText(/Unselected staged changes remain pending review/i)).toBeInTheDocument();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Select REQ-04')).toBeChecked();
+    });
+    expect(screen.getByText(/^DIFF-09$/i)).toBeInTheDocument();
   });
 });

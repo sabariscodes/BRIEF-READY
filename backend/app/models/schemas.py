@@ -200,6 +200,7 @@ class ConflictCard(BaseModel):
     conflict_explanation: str
     downstream_impact: list[str] = Field(default_factory=list)
     current_version: int = 1
+    previous_state: RequirementState | None = None
     proposed_resolution: str
     status: Literal["Open", "Resolved"] = "Open"
     resolution_choice: ConflictResolutionAction | None = None

@@ -181,6 +181,77 @@ describe('Conflict Handling, Decision Recording & Approval Workflow', () => {
     });
   });
 
+  it('requests clarification from an open Conflict Card and displays the resolved status', async () => {
+    const user = userEvent.setup();
+    const clarifiedDemo = buildSeedDemoProject();
+    clarifiedDemo.conflicts = [
+      {
+        conflict_id: 'CONF-01',
+        affected_requirement_ids: ['REQ-02'],
+        original_approved_statement: 'Guest checkout — no login needed',
+        new_client_statement: 'Customers should track their previous orders in their accounts',
+        new_input_id: 'IN-02',
+        new_quote_verified: true,
+        conflict_explanation: 'Contradicts Guest Checkout reading.',
+        downstream_impact: ['REQ-03', 'REQ-04'],
+        current_version: 2,
+        proposed_resolution: 'Adopt Account-Based Checkout or clarify',
+        status: 'Resolved',
+        resolution_choice: 'RequestClarification',
+        custom_merged_text: null,
+        resolved_by: 'Rajeswaran D',
+        resolved_at: new Date().toISOString(),
+      },
+    ];
+    mockedClient.runDiffGate.mockResolvedValue({
+      project_context: { ...clarifiedDemo, pending_diff: null },
+      scope_diff: {
+        diff_id: 'DIFF-03',
+        base_version: 2,
+        proposed_version: 3,
+        created_at: new Date().toISOString(),
+        source_input_id: 'IN-02',
+        workflow_stage: 'ClarificationRequested',
+        lines: [],
+        summary: { added: 0, modified: 0, removed: 0, conflicting: 0, unchanged: 5 },
+        proposed_requirements: clarifiedDemo.requirements,
+        clarification_note: 'Clarification requested',
+      },
+      snapshot_created: null,
+      bqs: { total_score: 60, components: [], guardrail_note: 'Note' },
+      assumption_meter: {
+        unconfirmed_percentage: 50,
+        confirmed_percentage: 50,
+        unresolved_count: 2,
+        total_count: 5,
+        high_blocking_unresolved: [],
+      },
+    });
+
+    renderWithDemo('/conflicts', true);
+    expect(screen.getByText(/HELD OPEN \(v1 INTACT\)/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Request Clarification/i }));
+    await waitFor(() => {
+      expect(mockedClient.runDiffGate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'apply_gate',
+          gate_decision: expect.objectContaining({
+            action: 'RequestClarification',
+            conflict_resolutions: expect.arrayContaining([
+              expect.objectContaining({
+                conflict_id: 'CONF-01',
+                resolution: 'RequestClarification',
+              }),
+            ]),
+          }),
+        })
+      );
+      expect(screen.getByText(/^RESOLVED \(RequestClarification\)$/i)).toBeInTheDocument();
+      expect(screen.getByText(/Conflict CONF-01 resolved \(RequestClarification\)/i)).toBeInTheDocument();
+    });
+  });
+
   it('evaluates Decision Support weights and renders Advisory recommendation', async () => {
     const user = userEvent.setup();
     const demo = buildSeedDemoProject();

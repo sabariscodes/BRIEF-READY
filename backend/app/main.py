@@ -10,14 +10,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.v1.routes import router as v1_router
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.exceptions import BriefReadyError
 from app.core.logging_config import configure_logging
 from app.core.rate_limiter import SlidingWindowRateLimiter
+from app.core.request_size import RequestBodyLimitMiddleware
 
 
-def create_app() -> FastAPI:
-    settings = get_settings()
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
     configure_logging(settings.log_level)
     logger = logging.getLogger("briefready.api")
 
@@ -26,6 +27,7 @@ def create_app() -> FastAPI:
         version=settings.app_version,
         description="BriefReady — AI-Powered Requirement Intelligence & Decision-Support Platform",
     )
+    app.dependency_overrides[get_settings] = lambda: settings
 
     rate_limiter = SlidingWindowRateLimiter(
         max_requests=settings.rate_limit_requests,
@@ -39,6 +41,10 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+    )
+    app.add_middleware(
+        RequestBodyLimitMiddleware,
+        max_bytes=settings.max_request_body_bytes,
     )
 
     @app.middleware("http")

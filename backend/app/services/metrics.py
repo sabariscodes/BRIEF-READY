@@ -4,15 +4,46 @@ from app.models.schemas import (
     AssumptionMeter,
     BQSBreakdown,
     BQSComponent,
+    RequirementNode,
     SharedProjectContext,
     VersionSnapshot,
 )
 from app.services.graph_engine import get_downstream_dependents
 
 
+def _unique_requirements(requirements: list[RequirementNode]) -> list[RequirementNode]:
+    """Deduplicate requirements by requirement_id (first occurrence wins)."""
+    seen: set[str] = set()
+    unique: list[RequirementNode] = []
+    for requirement in requirements:
+        if requirement.requirement_id in seen:
+            continue
+        seen.add(requirement.requirement_id)
+        unique.append(requirement)
+    return unique
+
+
+def _is_valid_approval_decision(requirement: RequirementNode, open_conflict_ids: set[str]) -> bool:
+    """Decision Completeness: recorded approval not invalidated by Missing/Conflict or an open conflict."""
+    return (
+        requirement.state not in ("Missing", "Conflict")
+        and requirement.approval_status == "Approved"
+        and requirement.requirement_id not in open_conflict_ids
+    )
+
+
+def _is_resolved_ambiguity(requirement: RequirementNode, open_conflict_ids: set[str]) -> bool:
+    """Ambiguity Resolution: confirmed, approved, and not affected by an open conflict."""
+    return (
+        requirement.state == "Confirmed"
+        and requirement.approval_status == "Approved"
+        and requirement.requirement_id not in open_conflict_ids
+    )
+
+
 def compute_bqs(context: SharedProjectContext) -> BQSBreakdown:
     """Deterministically compute Brief Quality Score (0-100) using fixed proposal weights."""
-    reqs = context.requirements
+    reqs = _unique_requirements(context.requirements)
     total = len(reqs)
     if total == 0:
         components = [
@@ -36,20 +67,25 @@ def compute_bqs(context: SharedProjectContext) -> BQSBreakdown:
         verified_cnt = 0
         trace_raw = 0.0
 
-    # 3. Decision Completeness (20%): requirements explicitly Approved by human
-    approved_cnt = sum(1 for r in reqs if r.approval_status == "Approved")
+    open_conflict_ids = {
+        rid
+        for conflict in context.conflicts
+        if conflict.status == "Open"
+        for rid in conflict.affected_requirement_ids
+    }
+
+    # 3. Decision Completeness (20%): valid recorded human approvals.
+    # Missing/Conflict, open-conflict, Pending/Rejected/NeedsClarification items do not
+    # count. Unclear + Approved does count as a recorded human approval decision.
+    approved_cnt = sum(
+        1 for r in reqs if _is_valid_approval_decision(r, open_conflict_ids)
+    )
     decision_raw = round((approved_cnt / total) * 100.0, 2)
 
-    # 4. Ambiguity Resolution (15%): items no longer Unclear or with decided InterpretationRecord
-    decided_interp_reqs = {
-        i.requirement_id
-        for i in context.interpretations
-        if i.review_status in ("SelectedA", "SelectedB", "SelectedBoth", "Custom")
-    }
+    # 4. Ambiguity Resolution (15%): resolved only when confirmed, approved, and not
+    # affected by an Open Conflict Card. Unclear requirements remain unresolved.
     resolved_amb_cnt = sum(
-        1
-        for r in reqs
-        if r.state != "Unclear" or r.requirement_id in decided_interp_reqs
+        1 for r in reqs if _is_resolved_ambiguity(r, open_conflict_ids)
     )
     amb_raw = round((resolved_amb_cnt / total) * 100.0, 2)
 
