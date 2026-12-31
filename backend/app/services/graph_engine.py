@@ -1,0 +1,246 @@
+from __future__ import annotations
+
+from collections import deque
+from app.models.schemas import (
+    ReadingOption,
+    RequirementNode,
+    ScopeStrip,
+    ValidationIssue,
+)
+
+# Deterministic architectural capability rules used to compute graph-based scope counts.
+# Gemini NEVER supplies screen or database table numbers; Python derives them from
+# requirement graph topology + parsed functional capabilities.
+_HIGH_SCOPE_TERMS: tuple[tuple[tuple[str, ...], int, int], ...] = (
+    (("auth", "login", "register", "registration", "signup", "profile", "account"), 2, 2),
+    (("admin", "dashboard", "inventory", "refund", "moderation", "analytics"), 2, 1),
+    (("order tracking", "order history", "tracking", "history", "status"), 2, 1),
+    (("saved address", "address", "addresses", "wishlist", "notifications"), 1, 1),
+    (("payment", "gateway", "stripe", "checkout", "billing", "invoice"), 1, 1),
+    (("catalog", "catalogue", "product", "search", "filter", "cart"), 2, 1),
+    (("guest", "one-time", "confirmation"), 1, 0),
+    (("role", "permission", "rbac", "multi-tenant"), 1, 1),
+)
+
+
+def validate_dependency_graph(requirements: list[RequirementNode]) -> list[ValidationIssue]:
+    """Check unknown dependency IDs, duplicate IDs, and circular dependencies."""
+    issues: list[ValidationIssue] = []
+    seen_ids: set[str] = set()
+    id_set = {r.requirement_id for r in requirements}
+
+    for req in requirements:
+        if req.requirement_id in seen_ids:
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="DUPLICATE_REQUIREMENT_ID",
+                    requirement_id=req.requirement_id,
+                    message=f"Duplicate requirement_id '{req.requirement_id}' detected.",
+                )
+            )
+        seen_ids.add(req.requirement_id)
+
+        for dep in req.depends_on:
+            if dep == req.requirement_id:
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="CIRCULAR_DEPENDENCY",
+                        requirement_id=req.requirement_id,
+                        message=f"Self-dependency detected on {req.requirement_id}.",
+                    )
+                )
+            elif dep not in id_set:
+                issues.append(
+                    ValidationIssue(
+                        severity="warning",
+                        code="UNKNOWN_DEPENDENCY_REF",
+                        requirement_id=req.requirement_id,
+                        message=f"{req.requirement_id} references unknown dependency '{dep}'.",
+                    )
+                )
+
+    # Detect duplicate titles (case-insensitive)
+    title_map: dict[str, str] = {}
+    for req in requirements:
+        norm_title = " ".join(req.title.lower().split())
+        if norm_title in title_map:
+            issues.append(
+                ValidationIssue(
+                    severity="warning",
+                    code="DUPLICATE_REQUIREMENT_TITLE",
+                    requirement_id=req.requirement_id,
+                    message=(
+                        f"{req.requirement_id} has duplicate title '{req.title}' "
+                        f"(matches {title_map[norm_title]})."
+                    ),
+                )
+            )
+        else:
+            title_map[norm_title] = req.requirement_id
+
+    # Cycle detection via 3-color DFS on valid edges
+    adj: dict[str, list[str]] = {
+        r.requirement_id: [d for d in r.depends_on if d in id_set]
+        for r in requirements
+    }
+    color: dict[str, int] = {rid: 0 for rid in id_set}  # 0=unvisited, 1=visiting, 2=done
+
+    def dfs(node: str, stack: list[str]) -> None:
+        color[node] = 1
+        stack.append(node)
+        for nxt in adj.get(node, []):
+            if color[nxt] == 1:
+                cycle_slice = stack[stack.index(nxt) :] + [nxt]
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="CIRCULAR_DEPENDENCY",
+                        requirement_id=node,
+                        message=f"Circular dependency detected: {' -> '.join(cycle_slice)}",
+                    )
+                )
+            elif color[nxt] == 0:
+                dfs(nxt, stack)
+        stack.pop()
+        color[node] = 2
+
+    for rid in sorted(id_set):
+        if color[rid] == 0:
+            dfs(rid, [])
+
+    return issues
+
+
+def get_downstream_dependents(
+    target_id: str,
+    requirements: list[RequirementNode],
+) -> list[str]:
+    """Return sorted list of requirement IDs that transitively depend on target_id."""
+    reverse_adj: dict[str, list[str]] = {}
+    for req in requirements:
+        for dep in req.depends_on:
+            reverse_adj.setdefault(dep, []).append(req.requirement_id)
+
+    visited: set[str] = set()
+    queue: deque[str] = deque(reverse_adj.get(target_id, []))
+    while queue:
+        cur = queue.popleft()
+        if cur == target_id or cur in visited:
+            continue
+        visited.add(cur)
+        for nxt in reverse_adj.get(cur, []):
+            if nxt not in visited and nxt != target_id:
+                queue.append(nxt)
+    return sorted(visited)
+
+
+def _deterministic_reading_footprint(
+    req: RequirementNode,
+    reading: ReadingOption,
+    known_ids: set[str],
+    downstream_count: int,
+) -> tuple[int, int, int]:
+    """Compute (screens, db_tables, dependency_edges) deterministically from graph + features."""
+    corpus = " ".join(
+        [
+            reading.interpretation_title,
+            reading.summary,
+            *reading.implied_functionality,
+            *reading.scope_inclusions,
+        ]
+    ).casefold()
+
+    screens = max(1, req.implied_screens)
+    tables = req.implied_tables
+
+    for keywords, scr_add, tbl_add in _HIGH_SCOPE_TERMS:
+        if any(kw in corpus for kw in keywords):
+            # Avoid double-counting guest negation phrases like "no login" or "no registration"
+            if keywords[0] == "auth" and any(
+                neg in corpus for neg in ("no login", "no registration", "without registering", "no customer registration", "zero auth")
+            ):
+                continue
+            screens += scr_add
+            tables += tbl_add
+
+    # Account for additional functionality bullets beyond baseline 2 items
+    extra_features = max(0, len(reading.implied_functionality) - 2)
+    screens += extra_features // 2
+
+    # Dependency edges from requirement graph + linked reading dependencies
+    valid_dep_refs = {d for d in reading.dependencies if d in known_ids}
+    dep_edges = len(set(req.depends_on) | valid_dep_refs) + downstream_count + max(
+        0, len(reading.dependencies) - len(valid_dep_refs)
+    )
+    return screens, tables, dep_edges
+
+
+def compute_priority_metrics(
+    target_id: str,
+    reading_a: ReadingOption,
+    reading_b: ReadingOption,
+    requirements: list[RequirementNode],
+) -> tuple[ReadingOption, ReadingOption, ScopeStrip]:
+    """Deterministically compute ScopeStrip and P = 0.6B + 0.4D from the requirement graph."""
+    req = next((r for r in requirements if r.requirement_id == target_id), None)
+    if req is None:
+        raise KeyError(f"Requirement {target_id} not found in context")
+
+    known_ids = {r.requirement_id for r in requirements}
+    downstream = get_downstream_dependents(target_id, requirements)
+
+    a_scr, a_tbl, a_dep = _deterministic_reading_footprint(
+        req, reading_a, known_ids, len(downstream)
+    )
+    b_scr, b_tbl, b_dep = _deterministic_reading_footprint(
+        req, reading_b, known_ids, len(downstream)
+    )
+
+    updated_a = reading_a.model_copy(
+        update={
+            "added_screens_delta": a_scr,
+            "added_tables_delta": a_tbl,
+            "dependency_edges_delta": a_dep,
+        }
+    )
+    updated_b = reading_b.model_copy(
+        update={
+            "added_screens_delta": b_scr,
+            "added_tables_delta": b_tbl,
+            "dependency_edges_delta": b_dep,
+        }
+    )
+
+    # B (Blocking Impact): normalized count of downstream requirements blocked by this ambiguity
+    denom = max(1, len(requirements) - 1)
+    blocking_b = round(min(1.0, len(downstream) / denom), 4)
+
+    # D (Scope Divergence): normalized divergence in requirements/features, screens, tables & edges
+    a_feats = {f.strip().casefold() for f in reading_a.implied_functionality + reading_a.scope_inclusions if f.strip()}
+    b_feats = {f.strip().casefold() for f in reading_b.implied_functionality + reading_b.scope_inclusions if f.strip()}
+    union_feats = len(a_feats | b_feats)
+    sym_diff_feats = len(a_feats ^ b_feats)
+    feat_div = sym_diff_feats / max(1, union_feats)
+
+    scr_div = abs(a_scr - b_scr) / max(1, max(a_scr, b_scr))
+    tbl_div = abs(a_tbl - b_tbl) / max(1, max(a_tbl, b_tbl))
+    dep_div = abs(a_dep - b_dep) / max(1, max(a_dep, b_dep))
+
+    divergence_d = round(min(1.0, (0.35 * feat_div + 0.30 * scr_div + 0.20 * tbl_div + 0.15 * dep_div)), 4)
+    priority_p = round(min(1.0, max(0.0, 0.6 * blocking_b + 0.4 * divergence_d)), 4)
+
+    strip = ScopeStrip(
+        reading_a_screens=a_scr,
+        reading_a_tables=a_tbl,
+        reading_a_dependencies=a_dep,
+        reading_b_screens=b_scr,
+        reading_b_tables=b_tbl,
+        reading_b_dependencies=b_dep,
+        downstream_affected_ids=downstream,
+        blocking_impact_b=blocking_b,
+        scope_divergence_d=divergence_d,
+        priority_score_p=priority_p,
+    )
+    return updated_a, updated_b, strip

@@ -1,0 +1,42 @@
+from functools import lru_cache
+from pathlib import Path
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment / backend/.env."""
+
+    model_config = SettingsConfigDict(
+        env_file=str(BACKEND_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_name: str = "BriefReady API"
+    app_version: str = "1.0.0"
+    gemini_api_key: str = Field(default="", description="Backend-only Google Gemini API key")
+    gemini_model: str = Field(default="gemini-2.5-flash")
+    gemini_timeout_seconds: float = Field(default=25.0, ge=1.0, le=120.0)
+    gemini_max_retries: int = Field(default=2, ge=0, le=5)
+    cors_origins: str = Field(default="http://localhost:5173,http://127.0.0.1:5173")
+    rate_limit_requests: int = Field(default=60, ge=1)
+    rate_limit_window_seconds: int = Field(default=60, ge=1)
+    log_level: str = Field(default="INFO")
+    max_input_chars: int = Field(default=30000, ge=500)
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def gemini_configured(self) -> bool:
+        return bool(self.gemini_api_key and self.gemini_api_key.strip())
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

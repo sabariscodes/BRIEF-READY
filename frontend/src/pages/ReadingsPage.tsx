@@ -1,0 +1,392 @@
+import React, { useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { Check, Loader2, Sparkles, Split } from 'lucide-react';
+import { extractApiError, runReadingsEndpoint } from '../api/client';
+import { useProjectStore } from '../context/ProjectContext';
+import {
+  EmptyProjectBanner,
+  ErrorAlert,
+  RequirementStateBadge,
+} from '../components/StatusBadges';
+import type { ReviewStatus } from '../types/briefready';
+
+export const ReadingsPage: React.FC = () => {
+  const { activeProject, upsertProject, loadSeedDemo } = useProjectStore();
+  const [searchParams] = useSearchParams();
+  const initialReq = searchParams.get('req');
+
+  const candidateReqs = useMemo(() => {
+    if (!activeProject) return [];
+    const list = [...activeProject.requirements];
+    list.sort((a, b) => {
+      const aUnclear = a.state === 'Unclear' ? 0 : 1;
+      const bUnclear = b.state === 'Unclear' ? 0 : 1;
+      return aUnclear - bUnclear;
+    });
+    return list;
+  }, [activeProject]);
+
+  const [selectedReqId, setSelectedReqId] = useState<string>(initialReq || '');
+  const [customText, setCustomText] = useState('');
+  const [showCustom, setShowCustom] = useState(false);
+  const [rationale, setRationale] = useState('Confirmed with project priorities.');
+  const [owner, setOwner] = useState('Rajeswaran D');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<{ code: string; message: string } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  if (!activeProject) {
+    return <EmptyProjectBanner onLoadDemo={loadSeedDemo} />;
+  }
+
+  const activeReqId =
+    candidateReqs.find((r) => r.requirement_id === selectedReqId)?.requirement_id ||
+    candidateReqs[0]?.requirement_id ||
+    '';
+  const currentReq = candidateReqs.find((r) => r.requirement_id === activeReqId) || null;
+  const currentInterp =
+    activeProject.interpretations.find((i) => i.requirement_id === activeReqId) || null;
+
+  const handleGenerate = async () => {
+    if (!activeReqId) return;
+    setError(null);
+    setNotice(null);
+    setLoading(true);
+    try {
+      const res = await runReadingsEndpoint({
+        project_context: activeProject,
+        requirement_id: activeReqId,
+        action: 'generate',
+      });
+      upsertProject(res.project_context);
+      setNotice(
+        `Generated Two Readings for ${activeReqId} with deterministic Scope Strips (P=${res.interpretation.scope_strip.priority_score_p.toFixed(2)}).`
+      );
+    } catch (err) {
+      setError(extractApiError(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDecision = async (choice: ReviewStatus) => {
+    if (!activeReqId) return;
+    if (choice === 'Custom' && !customText.trim()) {
+      setError({
+        code: 'CUSTOM_EXPLANATION_REQUIRED',
+        message: 'Enter your alternative explanation before submitting Other / Explain.',
+      });
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setLoading(true);
+    try {
+      const res = await runReadingsEndpoint({
+        project_context: activeProject,
+        requirement_id: activeReqId,
+        action: 'decide',
+        human_decision: {
+          selected_option: choice,
+          rationale: rationale.trim() || `Human selected ${choice}`,
+          owner: owner.trim() || 'Developer',
+          custom_explanation: choice === 'Custom' ? customText.trim() : undefined,
+        },
+      });
+      upsertProject(res.project_context);
+      setShowCustom(false);
+      setNotice(
+        `Recorded human decision '${choice}' for ${activeReqId} (${res.project_context.version ? `v${res.project_context.version}` : ''}).`
+      );
+    } catch (err) {
+      setError(extractApiError(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">
+            Two Readings &amp; Deterministic Scope Consequences (Module 2)
+          </h1>
+          <p className="text-sm text-slate-600">
+            Compare plausible interpretations side-by-side. Screen, table, and dependency counts are
+            computed strictly from the Python requirement graph.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <select
+            aria-label="Target Requirement"
+            value={activeReqId}
+            onChange={(e) => setSelectedReqId(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium"
+          >
+            {candidateReqs.map((r) => (
+              <option key={r.requirement_id} value={r.requirement_id}>
+                {r.requirement_id} [{r.state}] — {r.title}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={handleGenerate}
+            disabled={loading || !activeReqId}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 disabled:opacity-60"
+          >
+            {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+            <span>{currentInterp ? 'Re-Generate Readings' : 'Generate Two Readings'}</span>
+          </button>
+        </div>
+      </div>
+
+      <ErrorAlert error={error} />
+      {notice && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-emerald-900 font-medium">
+          {notice}
+        </div>
+      )}
+
+      {currentReq && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-900 text-white">
+                {currentReq.requirement_id}
+              </span>
+              <RequirementStateBadge state={currentReq.state} />
+              <span className="text-sm font-semibold text-slate-900">{currentReq.title}</span>
+            </div>
+            <p className="text-xs text-slate-600">
+              Source quote:{' '}
+              <span className="italic">
+                {currentReq.source_quote ? `"${currentReq.source_quote}"` : '(no verbatim quote)'}
+              </span>
+            </p>
+          </div>
+          {currentInterp && (
+            <div className="flex items-center gap-3 text-xs">
+              <span className="px-2.5 py-1 rounded bg-blue-50 text-blue-800 border border-blue-200 font-semibold">
+                Priority P = {currentInterp.scope_strip.priority_score_p.toFixed(2)} (B=
+                {currentInterp.scope_strip.blocking_impact_b.toFixed(2)}, D=
+                {currentInterp.scope_strip.scope_divergence_d.toFixed(2)})
+              </span>
+              <span className="px-2.5 py-1 rounded bg-slate-100 text-slate-700 border border-slate-200 font-medium">
+                Status: {currentInterp.review_status}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {!currentInterp ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-3">
+          <Split className="w-8 h-8 text-blue-600 mx-auto" />
+          <h3 className="text-base font-semibold text-slate-900">
+            No Two Readings Generated for {activeReqId} Yet
+          </h3>
+          <p className="text-sm text-slate-600 max-w-lg mx-auto">
+            Click <strong>Generate Two Readings</strong> to ask Gemini for Reading A vs. Reading B
+            while Python calculates graph-based screen, table, and dependency consequences.
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Reading A */}
+            <div className="bg-white border-2 border-blue-200 rounded-xl p-5 flex flex-col justify-between space-y-4">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wider text-blue-700">
+                    Reading A
+                  </span>
+                  {currentInterp.review_status === 'SelectedA' && (
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                      <Check className="w-3.5 h-3.5" /> Selected
+                    </span>
+                  )}
+                </div>
+                <h3 className="text-lg font-bold text-slate-900">
+                  {currentInterp.reading_a.interpretation_title}
+                </h3>
+                <p className="text-sm text-slate-700">{currentInterp.reading_a.summary}</p>
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-slate-600">Implied Functionality</div>
+                  <ul className="list-disc pl-5 text-sm text-slate-700 space-y-0.5">
+                    {currentInterp.reading_a.implied_functionality.map((item, i) => (
+                      <li key={i}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="text-xs text-slate-600">
+                  <strong>Exclusions:</strong>{' '}
+                  {currentInterp.reading_a.scope_exclusions.join(', ') || 'None'}
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs">
+                  <div className="font-semibold text-slate-700 mb-1">
+                    Graph-Computed Scope Strip (Python)
+                  </div>
+                  <div className="flex flex-wrap gap-3 font-mono text-slate-900">
+                    <span>+{currentInterp.scope_strip.reading_a_screens} Screens</span>
+                    <span>•</span>
+                    <span>+{currentInterp.scope_strip.reading_a_tables} Auth/DB Tables</span>
+                    <span>•</span>
+                    <span>{currentInterp.scope_strip.reading_a_dependencies} Dep Edges</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => handleDecision('SelectedA')}
+                  className="w-full py-2.5 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 disabled:opacity-60"
+                >
+                  Select Reading A
+                </button>
+              </div>
+            </div>
+
+            {/* Reading B */}
+            <div className="bg-white border-2 border-teal-200 rounded-xl p-5 flex flex-col justify-between space-y-4">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wider text-teal-700">
+                    Reading B
+                  </span>
+                  {currentInterp.review_status === 'SelectedB' && (
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                      <Check className="w-3.5 h-3.5" /> Selected
+                    </span>
+                  )}
+                </div>
+                <h3 className="text-lg font-bold text-slate-900">
+                  {currentInterp.reading_b.interpretation_title}
+                </h3>
+                <p className="text-sm text-slate-700">{currentInterp.reading_b.summary}</p>
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-slate-600">Implied Functionality</div>
+                  <ul className="list-disc pl-5 text-sm text-slate-700 space-y-0.5">
+                    {currentInterp.reading_b.implied_functionality.map((item, i) => (
+                      <li key={i}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="text-xs text-slate-600">
+                  <strong>Assumptions:</strong>{' '}
+                  {currentInterp.reading_b.assumptions.join(', ') || 'None'}
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs">
+                  <div className="font-semibold text-slate-700 mb-1">
+                    Graph-Computed Scope Strip (Python)
+                  </div>
+                  <div className="flex flex-wrap gap-3 font-mono text-slate-900">
+                    <span>+{currentInterp.scope_strip.reading_b_screens} Screens</span>
+                    <span>•</span>
+                    <span>+{currentInterp.scope_strip.reading_b_tables} Auth/DB Tables</span>
+                    <span>•</span>
+                    <span>{currentInterp.scope_strip.reading_b_dependencies} Dep Edges</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => handleDecision('SelectedB')}
+                  className="w-full py-2.5 rounded-lg bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800 disabled:opacity-60"
+                >
+                  Select Reading B
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Non-Binary Decision Controls + Human Rationale */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Decision Rationale
+                </label>
+                <input
+                  type="text"
+                  value={rationale}
+                  onChange={(e) => setRationale(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Decision Owner
+                </label>
+                <input
+                  type="text"
+                  value={owner}
+                  onChange={(e) => setOwner(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <span className="text-xs font-semibold text-slate-600">
+                Non-Binary Decision Controls:
+              </span>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => handleDecision('SelectedBoth')}
+                className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                Select Both (A + B)
+              </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => setShowCustom((s) => !s)}
+                className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                Other / Explain
+              </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => handleDecision('Unsure')}
+                className="px-3.5 py-2 rounded-lg border border-amber-300 bg-amber-50 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              >
+                Unsure / Request Clarification
+              </button>
+            </div>
+
+            {showCustom && (
+              <div className="flex flex-wrap gap-2 pt-2">
+                <input
+                  type="text"
+                  value={customText}
+                  onChange={(e) => setCustomText(e.target.value)}
+                  placeholder="Specify alternative scope (e.g., Guest checkout with optional magic-link lookup)..."
+                  className="flex-1 min-w-[260px] rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => handleDecision('Custom')}
+                  className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
+                >
+                  Save Custom Decision
+                </button>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+};

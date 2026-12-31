@@ -1,0 +1,324 @@
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  GitPullRequest,
+  Loader2,
+  MinusCircle,
+  PlusCircle,
+  RefreshCw,
+} from 'lucide-react';
+import { extractApiError, runDiffGate } from '../api/client';
+import { useProjectStore } from '../context/ProjectContext';
+import { EmptyProjectBanner, ErrorAlert } from '../components/StatusBadges';
+import type { DiffKind, GateAction } from '../types/briefready';
+
+const PR_STAGES = [
+  '1. Propose',
+  '2. Validate',
+  '3. Impact',
+  '4. Diff',
+  '5. Review',
+  '6. Resolve Conflicts',
+  '7. Approval',
+  '8. Merge',
+];
+
+export const ScopeDiffPage: React.FC = () => {
+  const { activeProject, upsertProject, loadSeedDemo } = useProjectStore();
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [reviewer, setReviewer] = useState('Rajeswaran D');
+  const [note, setNote] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<{ code: string; message: string } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  if (!activeProject) {
+    return <EmptyProjectBanner onLoadDemo={loadSeedDemo} />;
+  }
+
+  const diff = activeProject.pending_diff;
+
+  const handleComputeDiff = async () => {
+    setError(null);
+    setNotice(null);
+    setLoading(true);
+    try {
+      const res = await runDiffGate({
+        project_context: activeProject,
+        action: 'compute',
+      });
+      upsertProject(res.project_context);
+      const pending = res.scope_diff.lines
+        .filter((l) => l.change_type !== 'unchanged')
+        .map((l) => l.requirement_id);
+      setSelectedIds(pending);
+      setNotice(`Computed Scope Diff ${res.scope_diff.diff_id}.`);
+    } catch (err) {
+      setError(extractApiError(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGate = async (action: GateAction) => {
+    setError(null);
+    setNotice(null);
+    setLoading(true);
+    try {
+      const res = await runDiffGate({
+        project_context: activeProject,
+        action: 'apply_gate',
+        gate_decision: {
+          action,
+          conflict_resolutions: [],
+          approved_req_ids: selectedIds,
+          rejected_req_ids: [],
+          reviewer: reviewer || 'Developer',
+          note,
+        },
+      });
+      upsertProject(res.project_context);
+      setNotice(
+        res.snapshot_created
+          ? `Merged into v${res.snapshot_created.version} and saved Decision Replay snapshot.`
+          : `Gate action '${action}' applied cleanly.`
+      );
+    } catch (err) {
+      setError(extractApiError(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const toggleId = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const kindBadge = (kind: DiffKind) => {
+    const map: Record<DiffKind, { cls: string; icon: React.ReactNode; label: string }> = {
+      added: {
+        cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+        icon: <PlusCircle className="w-3.5 h-3.5" />,
+        label: 'ADDED',
+      },
+      modified: {
+        cls: 'bg-blue-50 text-blue-800 border-blue-200',
+        icon: <RefreshCw className="w-3.5 h-3.5" />,
+        label: 'MODIFIED',
+      },
+      removed: {
+        cls: 'bg-slate-100 text-slate-800 border-slate-300',
+        icon: <MinusCircle className="w-3.5 h-3.5" />,
+        label: 'REMOVED',
+      },
+      conflicting: {
+        cls: 'bg-red-50 text-red-800 border-red-200',
+        icon: <AlertTriangle className="w-3.5 h-3.5" />,
+        label: 'CONFLICTING',
+      },
+      unchanged: {
+        cls: 'bg-slate-50 text-slate-500 border-slate-200',
+        icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+        label: 'UNCHANGED',
+      },
+    };
+    const c = map[kind];
+    return (
+      <span className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded border ${c.cls}`}>
+        {c.icon}
+        <span>{c.label}</span>
+      </span>
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">
+            Scope Diff &amp; Approval Gate (Module 5)
+          </h1>
+          <p className="text-sm text-slate-600">
+            Scope-as-a-Pull-Request: inspect every diff line with verified source evidence before
+            updating approved project context.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleComputeDiff}
+          disabled={loading}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-60"
+        >
+          {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <GitPullRequest className="w-4 h-4" />}
+          <span>Compute / Refresh Scope Diff</span>
+        </button>
+      </div>
+
+      {/* 8-Step PR Workflow Bar */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4">
+        <div className="text-xs font-semibold text-slate-500 mb-2">
+          8-STEP SCOPE-AS-A-PULL-REQUEST WORKFLOW
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+          {PR_STAGES.map((st) => (
+            <div
+              key={st}
+              className="px-2.5 py-1.5 rounded-md text-xs font-medium text-center bg-slate-50 border border-slate-200 text-slate-700"
+            >
+              {st}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <ErrorAlert error={error} />
+      {notice && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-emerald-900 font-medium">
+          {notice}
+        </div>
+      )}
+
+      {!diff ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-3">
+          <GitPullRequest className="w-8 h-8 text-blue-700 mx-auto" />
+          <div className="text-base font-semibold text-slate-900">No Active Diff Staged</div>
+          <p className="text-sm text-slate-600">
+            Click <strong>Compute / Refresh Scope Diff</strong> to inspect pending requirements and
+            approve verified items into the baseline.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-4 text-xs">
+            <div className="flex flex-wrap gap-3">
+              <span className="font-mono font-bold text-slate-900">{diff.diff_id}</span>
+              <span>Base v{diff.base_version} → Proposed v{diff.proposed_version}</span>
+              <span className="font-semibold text-emerald-700">+{diff.summary.added || 0} Added</span>
+              <span className="font-semibold text-blue-700">~{diff.summary.modified || 0} Modified</span>
+              <span className="font-semibold text-red-700">!{diff.summary.conflicting || 0} Conflicting</span>
+            </div>
+            <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-semibold">
+              Stage: {diff.workflow_stage}
+            </span>
+          </div>
+
+          <div className="space-y-2.5">
+            {diff.lines.map((line) => (
+              <div
+                key={`${line.requirement_id}-${line.change_type}`}
+                className="bg-white border border-slate-200 rounded-xl p-4 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    {line.change_type !== 'unchanged' && (
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.includes(line.requirement_id)}
+                        onChange={() => toggleId(line.requirement_id)}
+                        aria-label={`Select ${line.requirement_id}`}
+                      />
+                    )}
+                    <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-900 text-white">
+                      {line.requirement_id}
+                    </span>
+                    {kindBadge(line.change_type)}
+                    <span className="font-semibold text-sm text-slate-900">{line.title}</span>
+                  </div>
+                  <span
+                    className={`text-xs font-semibold ${
+                      line.quote_verified ? 'text-teal-700' : 'text-red-700'
+                    }`}
+                  >
+                    {line.quote_verified ? 'Source Verified' : 'Unverified Quote'}
+                  </span>
+                </div>
+
+                {line.previous_text !== line.proposed_text ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                    <div className="rounded bg-slate-50 border border-slate-200 p-2.5">
+                      <div className="font-semibold text-slate-500">Previous:</div>
+                      <div className="text-slate-700">{line.previous_text || '(none)'}</div>
+                    </div>
+                    <div className="rounded bg-blue-50/50 border border-blue-200 p-2.5">
+                      <div className="font-semibold text-blue-800">Proposed:</div>
+                      <div className="text-slate-900">{line.proposed_text || '(removed)'}</div>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-700">{line.proposed_text}</p>
+                )}
+
+                <div className="text-xs text-slate-500">
+                  Evidence Quote: <span className="italic">"{line.source_quote || '(none)'}"</span>
+                  {line.downstream_impact.length > 0 && (
+                    <span className="ml-3 font-mono text-slate-700">
+                      Downstream Impact: {line.downstream_impact.join(', ')}
+                    </span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Human Approval Gate */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Approving Reviewer
+                </label>
+                <input
+                  type="text"
+                  value={reviewer}
+                  onChange={(e) => setReviewer(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Merge / Gate Note
+                </label>
+                <input
+                  type="text"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="Optional merge note or clarification request..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => handleGate('ApproveMerge')}
+                className="px-4 py-2.5 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 disabled:opacity-60"
+              >
+                Approve Merge
+              </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => handleGate('KeepPrevious')}
+                className="px-4 py-2.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-sm font-semibold hover:bg-slate-50"
+              >
+                Keep Previous Version
+              </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => handleGate('RequestClarification')}
+                className="px-4 py-2.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-sm font-semibold hover:bg-amber-100"
+              >
+                Request Clarification
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

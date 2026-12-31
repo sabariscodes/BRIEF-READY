@@ -1,0 +1,161 @@
+from __future__ import annotations
+
+from app.models.schemas import (
+    AssumptionMeter,
+    BQSBreakdown,
+    BQSComponent,
+    SharedProjectContext,
+    VersionSnapshot,
+)
+from app.services.graph_engine import get_downstream_dependents
+
+
+def compute_bqs(context: SharedProjectContext) -> BQSBreakdown:
+    """Deterministically compute Brief Quality Score (0-100) using fixed proposal weights."""
+    reqs = context.requirements
+    total = len(reqs)
+    if total == 0:
+        components = [
+            BQSComponent(name="Requirement Coverage", weight=0.25, raw_score=0.0, weighted_points=0.0, detail="0 requirements extracted"),
+            BQSComponent(name="Evidence Traceability", weight=0.25, raw_score=0.0, weighted_points=0.0, detail="0 verified quotes"),
+            BQSComponent(name="Decision Completeness", weight=0.20, raw_score=0.0, weighted_points=0.0, detail="0 approved decisions"),
+            BQSComponent(name="Ambiguity Resolution", weight=0.15, raw_score=0.0, weighted_points=0.0, detail="0 resolved ambiguities"),
+            BQSComponent(name="Contradiction Detection", weight=0.15, raw_score=0.0, weighted_points=0.0, detail="No requirements analyzed"),
+        ]
+        return BQSBreakdown(total_score=0.0, components=components)
+
+    # 1. Requirement Coverage (25%): non-Missing requirements covered
+    non_missing = [r for r in reqs if r.state != "Missing"]
+    coverage_raw = round((len(non_missing) / total) * 100.0, 2)
+
+    # 2. Evidence Traceability (25%): quote_verified among non-Missing requirements
+    if non_missing:
+        verified_cnt = sum(1 for r in non_missing if r.quote_verified)
+        trace_raw = round((verified_cnt / len(non_missing)) * 100.0, 2)
+    else:
+        verified_cnt = 0
+        trace_raw = 0.0
+
+    # 3. Decision Completeness (20%): requirements explicitly Approved by human
+    approved_cnt = sum(1 for r in reqs if r.approval_status == "Approved")
+    decision_raw = round((approved_cnt / total) * 100.0, 2)
+
+    # 4. Ambiguity Resolution (15%): items no longer Unclear or with decided InterpretationRecord
+    decided_interp_reqs = {
+        i.requirement_id
+        for i in context.interpretations
+        if i.review_status in ("SelectedA", "SelectedB", "SelectedBoth", "Custom")
+    }
+    resolved_amb_cnt = sum(
+        1
+        for r in reqs
+        if r.state != "Unclear" or r.requirement_id in decided_interp_reqs
+    )
+    amb_raw = round((resolved_amb_cnt / total) * 100.0, 2)
+
+    # 5. Contradiction Detection (15%): active unresolved conflicts penalize completeness
+    open_conflicts = sum(1 for c in context.conflicts if c.status == "Open")
+    conflict_reqs = sum(1 for r in reqs if r.state == "Conflict")
+    unresolved_conflicts = max(open_conflicts, conflict_reqs)
+    conflict_raw = round(max(0.0, (1.0 - (unresolved_conflicts / total)) * 100.0), 2)
+
+    components = [
+        BQSComponent(
+            name="Requirement Coverage",
+            weight=0.25,
+            raw_score=coverage_raw,
+            weighted_points=round(coverage_raw * 0.25, 2),
+            detail=f"{len(non_missing)}/{total} non-missing requirements",
+        ),
+        BQSComponent(
+            name="Evidence Traceability",
+            weight=0.25,
+            raw_score=trace_raw,
+            weighted_points=round(trace_raw * 0.25, 2),
+            detail=f"{verified_cnt}/{len(non_missing) or 0} verbatim quotes verified",
+        ),
+        BQSComponent(
+            name="Decision Completeness",
+            weight=0.20,
+            raw_score=decision_raw,
+            weighted_points=round(decision_raw * 0.20, 2),
+            detail=f"{approved_cnt}/{total} requirements human-approved",
+        ),
+        BQSComponent(
+            name="Ambiguity Resolution",
+            weight=0.15,
+            raw_score=amb_raw,
+            weighted_points=round(amb_raw * 0.15, 2),
+            detail=f"{resolved_amb_cnt}/{total} ambiguities resolved",
+        ),
+        BQSComponent(
+            name="Contradiction Detection",
+            weight=0.15,
+            raw_score=conflict_raw,
+            weighted_points=round(conflict_raw * 0.15, 2),
+            detail=f"{unresolved_conflicts} open conflict(s) remaining",
+        ),
+    ]
+    total_score = round(min(100.0, max(0.0, sum(c.weighted_points for c in components))), 2)
+    return BQSBreakdown(total_score=total_score, components=components)
+
+
+def compute_assumption_meter(context: SharedProjectContext) -> AssumptionMeter:
+    """Compute blocking-impact-weighted % of project scope still 'To Be Confirmed'."""
+    reqs = context.requirements
+    if not reqs:
+        return AssumptionMeter(
+            unconfirmed_percentage=100.0,
+            confirmed_percentage=0.0,
+            unresolved_count=0,
+            total_count=0,
+            high_blocking_unresolved=[],
+        )
+
+    total_weight = 0.0
+    unconfirmed_weight = 0.0
+    unresolved_items: list[tuple[int, str]] = []
+
+    for r in reqs:
+        downstream = get_downstream_dependents(r.requirement_id, reqs)
+        weight = 1.0 + len(downstream)
+        total_weight += weight
+        is_confirmed_and_approved = (
+            r.state == "Confirmed" and r.approval_status == "Approved"
+        )
+        if not is_confirmed_and_approved:
+            unconfirmed_weight += weight
+            unresolved_items.append((len(downstream), r.requirement_id))
+
+    unconfirmed_pct = round((unconfirmed_weight / total_weight) * 100.0, 1) if total_weight > 0 else 100.0
+    confirmed_pct = round(max(0.0, 100.0 - unconfirmed_pct), 1)
+    unresolved_items.sort(key=lambda pair: (-pair[0], pair[1]))
+
+    return AssumptionMeter(
+        unconfirmed_percentage=unconfirmed_pct,
+        confirmed_percentage=confirmed_pct,
+        unresolved_count=len(unresolved_items),
+        total_count=len(reqs),
+        high_blocking_unresolved=[rid for _, rid in unresolved_items[:5]],
+    )
+
+
+def build_snapshot(
+    context: SharedProjectContext,
+    trigger_action: str,
+    summary: str,
+) -> VersionSnapshot:
+    """Create an immutable historical snapshot for Decision Replay."""
+    bqs = compute_bqs(context)
+    meter = compute_assumption_meter(context)
+    return VersionSnapshot(
+        version=context.version,
+        trigger_action=trigger_action,
+        summary=summary,
+        requirements=[r.model_copy(deep=True) for r in context.requirements],
+        interpretations=[i.model_copy(deep=True) for i in context.interpretations],
+        decisions=[d.model_copy(deep=True) for d in context.decisions],
+        conflicts=[c.model_copy(deep=True) for c in context.conflicts],
+        bqs_score=bqs.total_score,
+        assumption_unconfirmed_pct=meter.unconfirmed_percentage,
+    )
