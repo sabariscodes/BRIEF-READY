@@ -54,6 +54,10 @@ export const ReplayPage: React.FC = () => {
   }
 
   const snap = snapshots.find((s) => s.version === activeVer) || null;
+  const conflictDecisions = (snap?.decisions ?? []).filter(
+    (d) => Boolean(d.conflict_id) || d.selected_option.startsWith('Conflict Resolution')
+  );
+  const historicalActivity = snap?.activity_log ?? [];
 
   return (
     <div className="space-y-6">
@@ -149,6 +153,113 @@ export const ReplayPage: React.FC = () => {
                     </div>
                   ))}
                 </div>
+
+                {snap.conflicts.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold uppercase text-slate-500">
+                      Conflict States in v{snap.version} ({snap.conflicts.length})
+                    </div>
+                    {snap.conflicts.map((card) => (
+                      <div
+                        key={card.conflict_id}
+                        className="rounded-lg border border-slate-200 p-3 text-xs space-y-1"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold text-slate-900">
+                            {card.conflict_id}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded font-semibold border ${
+                              card.status === 'Resolved'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-red-50 text-red-800 border-red-200'
+                            }`}
+                          >
+                            {card.status === 'Resolved'
+                              ? `RESOLVED (${card.resolution_choice})`
+                              : 'OPEN'}
+                          </span>
+                          {card.resolved_by && (
+                            <span className="text-slate-600">Reviewer: {card.resolved_by}</span>
+                          )}
+                          {card.resolved_at && (
+                            <span className="text-slate-500">
+                              {new Date(card.resolved_at).toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+                        <div>
+                          <strong>Original:</strong> {card.original_approved_statement}
+                        </div>
+                        {card.downstream_impact.length > 0 && (
+                          <div>
+                            <strong>Downstream:</strong> {card.downstream_impact.join(', ')}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {conflictDecisions.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold uppercase text-slate-500">
+                      Conflict Resolution Decisions in v{snap.version} ({conflictDecisions.length})
+                    </div>
+                    {conflictDecisions.map((d) => (
+                      <div
+                        key={d.decision_id}
+                        className="rounded-lg border border-slate-200 p-3 text-xs space-y-1"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold text-slate-900">
+                            {d.conflict_id || d.requirement_id}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 font-semibold">
+                            {d.resolution_choice || d.selected_option}
+                          </span>
+                          <span className="text-slate-600">Requirement: {d.requirement_id}</span>
+                          <span className="text-slate-600">Reviewer: {d.owner}</span>
+                          <span className="text-slate-500">
+                            {new Date(d.timestamp).toLocaleString()}
+                          </span>
+                        </div>
+                        <div>
+                          <strong>Rationale:</strong> {d.rationale}
+                        </div>
+                        {(d.downstream_impact?.length ?? 0) > 0 && (
+                          <div>
+                            <strong>Downstream:</strong> {(d.downstream_impact ?? []).join(', ')}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {historicalActivity.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold uppercase text-slate-500">
+                      Historical Activity / Audit Events in v{snap.version} ({historicalActivity.length})
+                    </div>
+                    <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200">
+                      {historicalActivity.map((entry) => (
+                        <li
+                          key={entry.activity_id}
+                          className="p-2.5 text-xs flex flex-wrap justify-between gap-2"
+                        >
+                          <div>
+                            <span className="font-semibold text-slate-700">{entry.module}:</span>{' '}
+                            {entry.summary}
+                          </div>
+                          <span className="text-slate-500">
+                            {entry.actor} • {new Date(entry.timestamp).toLocaleString()}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             )}
           </div>

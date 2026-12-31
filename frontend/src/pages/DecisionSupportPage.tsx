@@ -4,6 +4,7 @@ import { extractApiError, runReadingsEndpoint } from '../api/client';
 import { useProjectStore } from '../context/ProjectContext';
 import { EmptyProjectBanner, ErrorAlert } from '../components/StatusBadges';
 import type { DecisionWeights } from '../types/briefready';
+import { evaluateInterpretationContext } from '../utils/decisionContext';
 
 export const DecisionSupportPage: React.FC = () => {
   const { activeProject, upsertProject, loadSeedDemo } = useProjectStore();
@@ -27,6 +28,14 @@ export const DecisionSupportPage: React.FC = () => {
     interps.find((i) => i.requirement_id === selectedReqId)?.requirement_id ||
     interps[0]?.requirement_id ||
     '';
+  const activeInterpretation =
+    interps.find((i) => i.requirement_id === activeReqId) || null;
+  const interpretationContext = evaluateInterpretationContext(
+    activeInterpretation,
+    activeProject.requirements,
+    activeProject.version,
+    activeProject.decisions
+  );
   const comparison = activeProject.comparisons.find((c) => c.requirement_id === activeReqId) || null;
 
   const handleRecalculate = async () => {
@@ -88,6 +97,23 @@ export const DecisionSupportPage: React.FC = () => {
       </div>
 
       <ErrorAlert error={error} />
+
+      {interpretationContext.stale && (
+        <div
+          role="status"
+          className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 space-y-1"
+        >
+          <div className="font-semibold">
+            Approved interpretation used an earlier project context
+          </div>
+          <p>{interpretationContext.message}</p>
+          <p className="text-xs text-amber-900">
+            The original decision evidence remains preserved; it is not rewritten or replaced by a
+            fabricated decision. Re-generate readings or record a new human decision if scope has
+            changed.
+          </p>
+        </div>
+      )}
 
       {/* Configurable Weights */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
@@ -192,6 +218,7 @@ export const DecisionSupportPage: React.FC = () => {
                   <th className="py-2 px-3">Selected Option</th>
                   <th className="py-2 px-3">Rationale</th>
                   <th className="py-2 px-3">Owner</th>
+                  <th className="py-2 px-3">Context</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -202,6 +229,9 @@ export const DecisionSupportPage: React.FC = () => {
                     <td className="py-2 px-3 font-medium text-blue-800">{d.selected_option}</td>
                     <td className="py-2 px-3 text-slate-700">{d.rationale}</td>
                     <td className="py-2 px-3 text-slate-600">{d.owner}</td>
+                    <td className="py-2 px-3 font-mono text-xs text-slate-600">
+                      {d.context_version ? `v${d.context_version}` : '—'}
+                    </td>
                   </tr>
                 ))}
               </tbody>

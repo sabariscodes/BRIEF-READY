@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Check, Loader2, Sparkles, Split } from 'lucide-react';
 import { extractApiError, runReadingsEndpoint } from '../api/client';
@@ -9,6 +9,7 @@ import {
   RequirementStateBadge,
 } from '../components/StatusBadges';
 import type { ReviewStatus } from '../types/briefready';
+import { evaluateInterpretationContext } from '../utils/decisionContext';
 
 export const ReadingsPage: React.FC = () => {
   const { activeProject, upsertProject, loadSeedDemo } = useProjectStore();
@@ -32,8 +33,10 @@ export const ReadingsPage: React.FC = () => {
   const [rationale, setRationale] = useState('Confirmed with project priorities.');
   const [owner, setOwner] = useState('Rajeswaran D');
   const [loading, setLoading] = useState(false);
+  const [submittingChoice, setSubmittingChoice] = useState<ReviewStatus | null>(null);
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const decisionSubmittingRef = useRef(false);
 
   if (!activeProject) {
     return <EmptyProjectBanner onLoadDemo={loadSeedDemo} />;
@@ -46,6 +49,12 @@ export const ReadingsPage: React.FC = () => {
   const currentReq = candidateReqs.find((r) => r.requirement_id === activeReqId) || null;
   const currentInterp =
     activeProject.interpretations.find((i) => i.requirement_id === activeReqId) || null;
+  const interpretationContext = evaluateInterpretationContext(
+    currentInterp,
+    activeProject.requirements,
+    activeProject.version,
+    activeProject.decisions
+  );
 
   const handleGenerate = async () => {
     if (!activeReqId) return;
@@ -70,7 +79,7 @@ export const ReadingsPage: React.FC = () => {
   };
 
   const handleDecision = async (choice: ReviewStatus) => {
-    if (!activeReqId) return;
+    if (!activeReqId || decisionSubmittingRef.current) return;
     if (choice === 'Custom' && !customText.trim()) {
       setError({
         code: 'CUSTOM_EXPLANATION_REQUIRED',
@@ -80,7 +89,9 @@ export const ReadingsPage: React.FC = () => {
     }
     setError(null);
     setNotice(null);
+    decisionSubmittingRef.current = true;
     setLoading(true);
+    setSubmittingChoice(choice);
     try {
       const res = await runReadingsEndpoint({
         project_context: activeProject,
@@ -101,7 +112,9 @@ export const ReadingsPage: React.FC = () => {
     } catch (err) {
       setError(extractApiError(err));
     } finally {
+      decisionSubmittingRef.current = false;
       setLoading(false);
+      setSubmittingChoice(null);
     }
   };
 
@@ -151,6 +164,22 @@ export const ReadingsPage: React.FC = () => {
         </div>
       )}
 
+      {interpretationContext.stale && (
+        <div
+          role="status"
+          className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 space-y-1"
+        >
+          <div className="font-semibold">
+            Approved interpretation used an earlier project context
+          </div>
+          <p>{interpretationContext.message}</p>
+          <p className="text-xs text-amber-900">
+            The original approved decision wording and evidence are preserved below and are not
+            rewritten or replaced by a fabricated client decision.
+          </p>
+        </div>
+      )}
+
       {currentReq && (
         <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
@@ -161,6 +190,9 @@ export const ReadingsPage: React.FC = () => {
               <RequirementStateBadge state={currentReq.state} />
               <span className="text-sm font-semibold text-slate-900">{currentReq.title}</span>
             </div>
+            <p className="text-xs text-slate-600">
+              Current requirement context (v{activeProject.version}): {currentReq.description}
+            </p>
             <p className="text-xs text-slate-600">
               Source quote:{' '}
               <span className="italic">
@@ -204,6 +236,11 @@ export const ReadingsPage: React.FC = () => {
                   <span className="text-xs font-bold uppercase tracking-wider text-blue-700">
                     Reading A
                   </span>
+                  {interpretationContext.stale && (
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                      Original decision context
+                    </span>
+                  )}
                   {currentInterp.review_status === 'SelectedA' && (
                     <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
                       <Check className="w-3.5 h-3.5" /> Selected
@@ -259,6 +296,11 @@ export const ReadingsPage: React.FC = () => {
                   <span className="text-xs font-bold uppercase tracking-wider text-teal-700">
                     Reading B
                   </span>
+                  {interpretationContext.stale && (
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                      Original decision context
+                    </span>
+                  )}
                   {currentInterp.review_status === 'SelectedB' && (
                     <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
                       <Check className="w-3.5 h-3.5" /> Selected
@@ -359,9 +401,14 @@ export const ReadingsPage: React.FC = () => {
                 type="button"
                 disabled={loading}
                 onClick={() => handleDecision('Unsure')}
-                className="px-3.5 py-2 rounded-lg border border-amber-300 bg-amber-50 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-300 bg-amber-50 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
               >
-                Unsure / Request Clarification
+                {submittingChoice === 'Unsure' && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                )}
+                {submittingChoice === 'Unsure'
+                  ? 'Requesting Clarification...'
+                  : 'Unsure / Request Clarification'}
               </button>
             </div>
 

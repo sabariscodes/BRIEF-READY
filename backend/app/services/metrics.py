@@ -138,7 +138,7 @@ def compute_bqs(context: SharedProjectContext) -> BQSBreakdown:
 
 def compute_assumption_meter(context: SharedProjectContext) -> AssumptionMeter:
     """Compute blocking-impact-weighted % of project scope still 'To Be Confirmed'."""
-    reqs = context.requirements
+    reqs = _unique_requirements(context.requirements)
     if not reqs:
         return AssumptionMeter(
             unconfirmed_percentage=100.0,
@@ -148,6 +148,12 @@ def compute_assumption_meter(context: SharedProjectContext) -> AssumptionMeter:
             high_blocking_unresolved=[],
         )
 
+    open_conflict_ids = {
+        rid
+        for conflict in context.conflicts
+        if conflict.status == "Open"
+        for rid in conflict.affected_requirement_ids
+    }
     total_weight = 0.0
     unconfirmed_weight = 0.0
     unresolved_items: list[tuple[int, str]] = []
@@ -157,7 +163,9 @@ def compute_assumption_meter(context: SharedProjectContext) -> AssumptionMeter:
         weight = 1.0 + len(downstream)
         total_weight += weight
         is_confirmed_and_approved = (
-            r.state == "Confirmed" and r.approval_status == "Approved"
+            r.state == "Confirmed"
+            and r.approval_status == "Approved"
+            and r.requirement_id not in open_conflict_ids
         )
         if not is_confirmed_and_approved:
             unconfirmed_weight += weight
@@ -194,4 +202,6 @@ def build_snapshot(
         conflicts=[c.model_copy(deep=True) for c in context.conflicts],
         bqs_score=bqs.total_score,
         assumption_unconfirmed_pct=meter.unconfirmed_percentage,
+        activity_log=[a.model_copy(deep=True) for a in context.activity_log],
+        brief_overrides=dict(context.brief_overrides),
     )

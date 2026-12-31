@@ -98,6 +98,9 @@ export interface InterpretationRecord {
   review_status: ReviewStatus;
   custom_explanation: string | null;
   selected_at: string | null;
+  source_context_version?: number | null;
+  source_requirement_versions?: Record<string, number>;
+  decision_context_version?: number | null;
 }
 
 export interface DecisionWeights {
@@ -141,6 +144,10 @@ export interface DecisionRecord {
   owner: string;
   timestamp: string;
   priority_score: number;
+  conflict_id?: string | null;
+  resolution_choice?: ConflictResolutionAction | null;
+  downstream_impact?: string[];
+  context_version?: number | null;
 }
 
 export interface ConflictCard {
@@ -229,6 +236,8 @@ export interface VersionSnapshot {
   conflicts: ConflictCard[];
   bqs_score: number;
   assumption_unconfirmed_pct: number;
+  activity_log?: ActivityEntry[];
+  brief_overrides?: Record<string, string>;
 }
 
 export interface ValidationIssue {
@@ -330,6 +339,21 @@ export interface ApprovedProjectBrief {
   deadlines_and_deliverables: RequirementNode[];
   approved_interpretations: InterpretationRecord[];
   decisions_and_rationale: DecisionRecord[];
+  interpretation_context_warnings?: Array<{
+    requirement_id: string;
+    interpretation_id: string;
+    source_context_version?: number | null;
+    decision_context_version?: number | null;
+    current_version: number;
+    message: string;
+    earlier_deadline_mentions?: string[];
+    current_deadlines?: Array<{
+      requirement_id: string;
+      title: string;
+      description: string;
+      category?: string;
+    }>;
+  }>;
   dependencies: Array<{ requirement_id: string; title: string; depends_on: string[] }>;
   deliverables_checklist: DeliverableItem[];
   unresolved_questions: Array<Record<string, unknown>>;

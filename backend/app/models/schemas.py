@@ -126,6 +126,9 @@ class InterpretationRecord(BaseModel):
     review_status: ReviewStatus = "Pending"
     custom_explanation: str | None = None
     selected_at: str | None = None
+    source_context_version: int | None = None
+    source_requirement_versions: dict[str, int] = Field(default_factory=dict)
+    decision_context_version: int | None = None
 
 
 class DecisionWeights(BaseModel):
@@ -188,6 +191,10 @@ class DecisionRecord(BaseModel):
     owner: str
     timestamp: str = Field(default_factory=utc_now_iso)
     priority_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    conflict_id: str | None = None
+    resolution_choice: ConflictResolutionAction | None = None
+    downstream_impact: list[str] = Field(default_factory=list)
+    context_version: int | None = None
 
 
 class ConflictCard(BaseModel):
@@ -279,6 +286,8 @@ class VersionSnapshot(BaseModel):
     conflicts: list[ConflictCard]
     bqs_score: float
     assumption_unconfirmed_pct: float
+    activity_log: list[ActivityEntry] = Field(default_factory=list)
+    brief_overrides: dict[str, str] = Field(default_factory=dict)
 
 
 class ValidationIssue(BaseModel):
@@ -457,6 +466,7 @@ class ApprovedProjectBrief(BaseModel):
     deadlines_and_deliverables: list[RequirementNode]
     approved_interpretations: list[InterpretationRecord]
     decisions_and_rationale: list[DecisionRecord]
+    interpretation_context_warnings: list[dict[str, Any]] = Field(default_factory=list)
     dependencies: list[dict[str, Any]]
     deliverables_checklist: list[DeliverableItem]
     unresolved_questions: list[dict[str, Any]]

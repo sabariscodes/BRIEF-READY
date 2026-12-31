@@ -1,12 +1,16 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { ProjectProvider } from '../context/ProjectContext';
 import { AppRoutes } from '../App';
 import * as apiClient from '../api/client';
 import { buildSeedDemoProject } from '../data/seedDemoProject';
-import type { ScopeDiffLine, ScopeDiffProposal } from '../types/briefready';
+import type {
+  ReadingsResponse,
+  ScopeDiffLine,
+  ScopeDiffProposal,
+} from '../types/briefready';
 
 vi.mock('../api/client', async () => {
   const actual = await vi.importActual<typeof import('../api/client')>('../api/client');
@@ -152,6 +156,367 @@ describe('BriefReady Frontend Application', () => {
 
     await waitFor(() => {
       expect(mockedClient.analyzeRequest).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('shows stale-context warning next to approved REQ-02 and separates clarification requests in the Approved Brief', async () => {
+    const demo = buildSeedDemoProject();
+    demo.version = 16;
+    const baseInterp = demo.interpretations[0];
+    const staleInterp = {
+      ...baseInterp,
+      review_status: 'SelectedA' as const,
+      source_context_version: 5,
+      decision_context_version: 6,
+      source_requirement_versions: Object.fromEntries(
+        demo.requirements.map((r) => [r.requirement_id, r.version])
+      ),
+      reading_a: {
+        ...baseInterp.reading_a,
+        summary:
+          'Guest checkout focusing on rapid delivery within the 30-day timeline.',
+      },
+    };
+    const deadlineReq = {
+      ...demo.requirements[0],
+      requirement_id: 'REQ-11',
+      title: 'Delivery deadline',
+      description: 'Delivery within 15 days',
+      category: 'deadline' as const,
+      source_quote: 'delivery within 15 days',
+      state: 'Confirmed' as const,
+      approval_status: 'Approved' as const,
+      version: 2,
+      history: [],
+    };
+    demo.interpretations = [staleInterp];
+    demo.requirements = [...demo.requirements, deadlineReq];
+    window.localStorage.setItem('briefready.projects.v1', JSON.stringify([demo]));
+    window.localStorage.setItem('briefready.active_project_id.v1', demo.project_id);
+
+    const now = new Date().toISOString();
+    mockedClient.fetchApprovedBrief.mockResolvedValueOnce({
+      brief: {
+        project_id: demo.project_id,
+        project_name: demo.name,
+        client_name: demo.client_name,
+        version: 16,
+        generated_at: now,
+        is_demo: false,
+        overview: 'Approved Brief Overview',
+        confirmed_requirements: demo.requirements,
+        functional_requirements: [],
+        non_functional_requirements: [],
+        user_roles: [],
+        technical_constraints: [],
+        deadlines_and_deliverables: [deadlineReq],
+        approved_interpretations: [staleInterp],
+        decisions_and_rationale: [
+          {
+            decision_id: 'DEC-001',
+            requirement_id: 'REQ-02',
+            interpretation_id: baseInterp.interpretation_id,
+            alternatives: ['Reading A', 'Reading B'],
+            evaluation_results: [],
+            selected_option: 'Reading A (Guest Checkout)',
+            rationale: 'Use guest checkout',
+            owner: 'Reviewer',
+            timestamp: now,
+            priority_score: 0.64,
+            context_version: 6,
+          },
+          {
+            decision_id: 'DEC-002',
+            requirement_id: 'REQ-02',
+            interpretation_id: baseInterp.interpretation_id,
+            alternatives: ['Other', 'Unsure'],
+            evaluation_results: [],
+            selected_option: 'Unsure / Request Clarification',
+            rationale: 'Need client clarification',
+            owner: 'Reviewer',
+            timestamp: now,
+            priority_score: 0.64,
+            context_version: 7,
+          },
+          {
+            decision_id: 'DEC-003',
+            requirement_id: 'REQ-02',
+            interpretation_id: baseInterp.interpretation_id,
+            alternatives: ['Other', 'Unsure'],
+            evaluation_results: [],
+            selected_option: 'Unsure / Request Clarification',
+            rationale: 'Need client clarification',
+            owner: 'Reviewer',
+            timestamp: now,
+            priority_score: 0.64,
+            context_version: 8,
+          },
+        ],
+        dependencies: [],
+        deliverables_checklist: [],
+        unresolved_questions: [],
+        markdown_document: '# Brief',
+      },
+      bqs: { total_score: 70, components: [], guardrail_note: 'Note' },
+      assumption_meter: {
+        unconfirmed_percentage: 40,
+        confirmed_percentage: 60,
+        unresolved_count: 2,
+        total_count: 5,
+        high_blocking_unresolved: [],
+      },
+      replay_version: 16,
+      project_context: demo,
+    });
+
+    renderApp('/brief');
+    await waitFor(() => {
+      expect(screen.getAllByText(/Context warning:/i).length).toBeGreaterThanOrEqual(1);
+    });
+    expect(
+      screen.getAllByText(/rapid delivery within the 30-day timeline/i).length
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getAllByText(/Delivery within 15 days/i).length
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getAllByText(/earlier project context/i).length
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getAllByText(/not been rewritten or reconfirmed by the client/i).length
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getByText(/Clarification Requests — Not Approved Interpretations \(2\)/i)
+    ).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/Unsure \/ Request Clarification/i).length
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      screen.getByText(/Approved Reading Decisions \(1\)/i)
+    ).toBeInTheDocument();
+  });
+
+  it('shows the stale-context warning inside Confirmed Scope for the actual v16 legacy REQ-02 interpretation', async () => {
+    const demo = buildSeedDemoProject();
+    demo.version = 16;
+    const baseInterp = demo.interpretations[0];
+    const now = new Date().toISOString();
+    const legacyInterp = {
+      ...baseInterp,
+      review_status: 'SelectedA' as const,
+      source_context_version: null,
+      source_requirement_versions: {},
+      decision_context_version: 16,
+      selected_at: now,
+      reading_a: {
+        ...baseInterp.reading_a,
+        interpretation_title: 'Minimalist Standard UI Theme',
+        summary:
+          'Minimalist standard UI theme focusing on rapid delivery within the 30-day timeline.',
+      },
+    };
+    const req02 = {
+      ...demo.requirements.find((r) => r.requirement_id === 'REQ-02')!,
+      description: 'Minimalist Standard UI Theme approved for checkout.',
+      state: 'Confirmed' as const,
+      approval_status: 'Approved' as const,
+      version: 3,
+    };
+    const deadlineReq = {
+      ...demo.requirements[0],
+      requirement_id: 'REQ-11',
+      title: 'Delivery deadline',
+      description: 'Delivery within 15 days',
+      category: 'deadline' as const,
+      source_quote: 'delivery within 15 days',
+      state: 'Confirmed' as const,
+      approval_status: 'Approved' as const,
+      version: 2,
+      history: [],
+    };
+    demo.interpretations = [legacyInterp];
+    demo.requirements = [
+      ...demo.requirements.map((r) => (r.requirement_id === 'REQ-02' ? req02 : r)),
+      deadlineReq,
+    ];
+    demo.decisions = [
+      {
+        decision_id: 'DEC-001',
+        requirement_id: 'REQ-02',
+        interpretation_id: baseInterp.interpretation_id,
+        alternatives: ['Reading A', 'Reading B'],
+        evaluation_results: [],
+        selected_option: 'Reading A (Minimalist Standard UI Theme)',
+        rationale: 'Approve minimalist UI',
+        owner: 'Reviewer',
+        timestamp: now,
+        priority_score: 0.64,
+        context_version: 16,
+      },
+    ];
+    window.localStorage.setItem('briefready.projects.v1', JSON.stringify([demo]));
+    window.localStorage.setItem('briefready.active_project_id.v1', demo.project_id);
+
+    mockedClient.fetchApprovedBrief.mockResolvedValueOnce({
+      brief: {
+        project_id: demo.project_id,
+        project_name: demo.name,
+        client_name: demo.client_name,
+        version: 16,
+        generated_at: now,
+        is_demo: false,
+        overview: 'Approved Brief Overview v16',
+        confirmed_requirements: demo.requirements,
+        functional_requirements: [],
+        non_functional_requirements: [],
+        user_roles: [],
+        technical_constraints: [],
+        deadlines_and_deliverables: [deadlineReq],
+        approved_interpretations: [legacyInterp],
+        decisions_and_rationale: demo.decisions,
+        dependencies: [],
+        deliverables_checklist: [],
+        unresolved_questions: [],
+        markdown_document: '# Brief v16',
+      },
+      bqs: { total_score: 70, components: [], guardrail_note: 'Note' },
+      assumption_meter: {
+        unconfirmed_percentage: 40,
+        confirmed_percentage: 60,
+        unresolved_count: 2,
+        total_count: 5,
+        high_blocking_unresolved: [],
+      },
+      replay_version: 16,
+      project_context: demo,
+    });
+
+    renderApp('/brief');
+    const confirmedHeading = await screen.findByText(
+      /Confirmed & Human-Approved Scope/i
+    );
+    const confirmedSection = confirmedHeading.parentElement!;
+    const warningLabel = await within(confirmedSection).findByText(
+      /Stale context warning:/i
+    );
+    const warningCard = warningLabel.closest('[role="status"]')!;
+    expect(warningCard).toHaveTextContent(/approved under an earlier project context/i);
+    expect(warningCard).toHaveTextContent(/Minimalist Standard UI Theme/i);
+    expect(warningCard).toHaveTextContent(/30-day timeline/i);
+    expect(warningCard).toHaveTextContent(/Delivery within 15 days/i);
+    expect(warningCard).toHaveTextContent(
+      /original interpretation and source quote are preserved/i
+    );
+    expect(warningCard).toHaveTextContent(/not rewritten or reconfirmed by the client/i);
+  });
+
+  it('warns when an approved Reading A interpretation was created in an earlier project context', async () => {
+    const user = userEvent.setup();
+    const demo = buildSeedDemoProject();
+    demo.version = 5;
+    const interp = demo.interpretations[0];
+    interp.source_context_version = 2;
+    interp.decision_context_version = 3;
+    interp.source_requirement_versions = Object.fromEntries(
+      demo.requirements.map((r) => [r.requirement_id, r.version])
+    );
+    interp.review_status = 'SelectedA';
+    interp.reading_a.summary =
+      'Guest checkout that still assumes the original 30-day delivery deadline.';
+    demo.requirements = demo.requirements.map((req) =>
+      req.requirement_id === 'REQ-02'
+        ? {
+            ...req,
+            description:
+              'Simple checkout process with delivery within the 15-day deadline.',
+          }
+        : req
+    );
+    window.localStorage.setItem('briefready.projects.v1', JSON.stringify([demo]));
+    window.localStorage.setItem('briefready.active_project_id.v1', demo.project_id);
+
+    renderApp('/readings');
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Approved interpretation used an earlier project context/i)
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText(/original 30-day delivery deadline/i)).toBeInTheDocument();
+    expect(screen.getByText(/15-day deadline/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Original decision context/i).length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole('link', { name: /Decision Support/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Approved interpretation used an earlier project context/i)
+      ).toBeInTheDocument();
+    });
+  });
+
+  it('prevents repeated decision submissions and displays duplicate decision errors', async () => {
+    const user = userEvent.setup();
+    const demo = buildSeedDemoProject();
+    window.localStorage.setItem('briefready.projects.v1', JSON.stringify([demo]));
+    window.localStorage.setItem('briefready.active_project_id.v1', demo.project_id);
+
+    let resolveRequest: (value: ReadingsResponse) => void = () => undefined;
+    mockedClient.runReadingsEndpoint.mockReturnValueOnce(
+      new Promise<ReadingsResponse>((resolve) => {
+        resolveRequest = resolve;
+      })
+    );
+
+    renderApp('/readings');
+    const unsureButton = await screen.findByRole('button', {
+      name: /Unsure \/ Request Clarification/i,
+    });
+    await user.click(unsureButton);
+
+    await waitFor(() => {
+      expect(mockedClient.runReadingsEndpoint).toHaveBeenCalledTimes(1);
+    });
+    expect(unsureButton).toBeDisabled();
+    unsureButton.click();
+    expect(mockedClient.runReadingsEndpoint).toHaveBeenCalledTimes(1);
+
+    resolveRequest({
+      project_context: { ...demo, version: 3 },
+      interpretation: { ...demo.interpretations[0], review_status: 'Unsure' },
+      decision_evaluation: demo.comparisons[0],
+      bqs: { total_score: 60, components: [], guardrail_note: 'Note' },
+      assumption_meter: {
+        unconfirmed_percentage: 50,
+        confirmed_percentage: 50,
+        unresolved_count: 2,
+        total_count: 5,
+        high_blocking_unresolved: [],
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Recorded human decision 'Unsure'/i)).toBeInTheDocument();
+    });
+
+    mockedClient.runReadingsEndpoint.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: {
+        status: 409,
+        data: {
+          error: {
+            code: 'DUPLICATE_DECISION',
+            message: 'Duplicate decision submission prevented for REQ-02.',
+          },
+        },
+      },
+    });
+
+    await user.click(
+      screen.getByRole('button', { name: /Unsure \/ Request Clarification/i })
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /Duplicate decision submission prevented/i
+      );
     });
   });
 

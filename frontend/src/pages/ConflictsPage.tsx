@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { CheckCircle2, Loader2, ShieldAlert } from 'lucide-react';
 import { extractApiError, runDiffGate } from '../api/client';
 import { useProjectStore } from '../context/ProjectContext';
@@ -13,12 +13,14 @@ export const ConflictsPage: React.FC = () => {
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const resolvingRef = useRef(false);
 
   if (!activeProject) {
     return <EmptyProjectBanner onLoadDemo={loadSeedDemo} />;
   }
 
   const resolveConflict = async (conflictId: string, resolution: ConflictResolutionAction) => {
+    if (resolvingRef.current) return;
     setError(null);
     setNotice(null);
     if (resolution === 'MergeCustom' && !(customTexts[conflictId] || '').trim()) {
@@ -28,6 +30,7 @@ export const ConflictsPage: React.FC = () => {
       });
       return;
     }
+    resolvingRef.current = true;
     setLoadingId(conflictId);
     try {
       const gateAction = resolution === 'RequestClarification' ? 'RequestClarification' : 'ApproveMerge';
@@ -56,6 +59,7 @@ export const ConflictsPage: React.FC = () => {
     } catch (err) {
       setError(extractApiError(err));
     } finally {
+      resolvingRef.current = false;
       setLoadingId(null);
     }
   };
@@ -187,7 +191,7 @@ export const ConflictsPage: React.FC = () => {
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      disabled={loadingId === card.conflict_id}
+                      disabled={loadingId !== null}
                       onClick={() => resolveConflict(card.conflict_id, 'AdoptNew')}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 disabled:opacity-60"
                     >
@@ -196,7 +200,7 @@ export const ConflictsPage: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      disabled={loadingId === card.conflict_id}
+                      disabled={loadingId !== null}
                       onClick={() => resolveConflict(card.conflict_id, 'KeepApproved')}
                       className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50"
                     >
@@ -204,7 +208,7 @@ export const ConflictsPage: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      disabled={loadingId === card.conflict_id}
+                      disabled={loadingId !== null}
                       onClick={() => resolveConflict(card.conflict_id, 'MergeCustom')}
                       className="px-3.5 py-2 rounded-lg bg-teal-700 text-white text-xs font-semibold hover:bg-teal-800"
                     >
@@ -212,7 +216,7 @@ export const ConflictsPage: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      disabled={loadingId === card.conflict_id}
+                      disabled={loadingId !== null}
                       onClick={() => resolveConflict(card.conflict_id, 'RequestClarification')}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-xs font-semibold hover:bg-amber-100 disabled:opacity-60"
                     >

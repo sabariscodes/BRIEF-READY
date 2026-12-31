@@ -18,6 +18,7 @@ from app.services.m2_readings import (
     evaluate_alternatives_deterministic,
     generate_interpretation_for_requirement,
 )
+from app.services.m5_diff_gate import rebase_pending_diff
 from app.services.metrics import build_snapshot, compute_assumption_meter, compute_bqs
 
 
@@ -132,11 +133,13 @@ async def run_readings_and_decision(
                 status_code=422,
             )
 
+        new_version = ctx.version + 1
         interp = interp.model_copy(
             update={
                 "review_status": hd.selected_option,
                 "custom_explanation": hd.custom_explanation,
                 "selected_at": now,
+                "decision_context_version": new_version,
             }
         )
         new_interps = [i for i in new_interps if i.requirement_id != req.requirement_id]
@@ -195,6 +198,30 @@ async def run_readings_and_decision(
                 }
             )
 
+        last_requirement_decision = next(
+            (d for d in reversed(new_decisions) if d.requirement_id == req.requirement_id),
+            None,
+        )
+        if (
+            last_requirement_decision is not None
+            and last_requirement_decision.selected_option == chosen_label
+            and last_requirement_decision.rationale == hd.rationale
+            and last_requirement_decision.owner == hd.owner
+        ):
+            raise ValidationConflictError(
+                message=(
+                    f"Duplicate decision submission prevented for {req.requirement_id}: "
+                    f"'{chosen_label}' was already recorded with the same rationale and owner. "
+                    "Change the option or rationale to record a new decision."
+                ),
+                code="DUPLICATE_DECISION",
+                details={
+                    "requirement_id": req.requirement_id,
+                    "selected_option": chosen_label,
+                    "existing_decision_id": last_requirement_decision.decision_id,
+                },
+            )
+
         new_reqs = [updated_req if r.requirement_id == req.requirement_id else r for r in new_reqs]
         dec_rec = DecisionRecord(
             decision_id=f"DEC-{len(new_decisions) + 1:03d}",
@@ -207,9 +234,9 @@ async def run_readings_and_decision(
             owner=hd.owner,
             timestamp=now,
             priority_score=comparison.priority_score,
+            context_version=new_version,
         )
         new_decisions.append(dec_rec)
-        new_version += 1
         new_activities.append(
             ActivityEntry(
                 activity_id=f"ACT-{len(new_activities) + 1:03d}",
@@ -241,6 +268,16 @@ async def run_readings_and_decision(
     )
 
     if req.action == "decide":
+        if updated_ctx.pending_diff is not None:
+            updated_ctx = updated_ctx.model_copy(
+                update={
+                    "pending_diff": rebase_pending_diff(
+                        updated_ctx.pending_diff,
+                        updated_ctx.requirements,
+                        new_version,
+                    )
+                }
+            )
         snap = build_snapshot(
             updated_ctx,
             trigger_action="M3_HUMAN_DECISION",

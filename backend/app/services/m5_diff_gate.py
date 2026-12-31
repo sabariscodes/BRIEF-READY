@@ -4,6 +4,7 @@ from app.core.exceptions import BriefReadyError, ValidationConflictError
 from app.models.schemas import (
     ActivityEntry,
     ConflictCard,
+    ConflictResolutionInput,
     DecisionRecord,
     DiffRequest,
     DiffResponse,
@@ -129,9 +130,190 @@ def infer_previous_state(
     return "Unclear"
 
 
+def _validate_conflict_resolutions(
+    conflicts: list[ConflictCard],
+    resolutions: list[ConflictResolutionInput],
+) -> dict[str, ConflictResolutionInput]:
+    """Validate per-card resolution submissions and return a map keyed by conflict_id."""
+    conflict_by_id = {c.conflict_id: c for c in conflicts}
+    seen: set[str] = set()
+    duplicate_ids: set[str] = set()
+    for resolution in resolutions:
+        if resolution.conflict_id in seen:
+            duplicate_ids.add(resolution.conflict_id)
+        seen.add(resolution.conflict_id)
+
+    if duplicate_ids:
+        dup_list = sorted(duplicate_ids)
+        raise ValidationConflictError(
+            message=f"Duplicate conflict resolution submissions: {', '.join(dup_list)}",
+            code="DUPLICATE_CONFLICT_RESOLUTION",
+            details={"duplicate_conflict_ids": dup_list},
+        )
+
+    for resolution in resolutions:
+        card = conflict_by_id.get(resolution.conflict_id)
+        if card is None:
+            raise ValidationConflictError(
+                message=f"Conflict '{resolution.conflict_id}' does not exist.",
+                code="CONFLICT_NOT_FOUND",
+                details={"conflict_id": resolution.conflict_id},
+            )
+        if card.status != "Open":
+            raise ValidationConflictError(
+                message=f"Conflict '{resolution.conflict_id}' is already resolved.",
+                code="CONFLICT_ALREADY_RESOLVED",
+                details={"conflict_id": resolution.conflict_id},
+            )
+
+    return {resolution.conflict_id: resolution for resolution in resolutions}
+
+
+_DEFAULT_CONFLICT_RATIONALE = "Resolved via Scope Diff review"
+
+
+def _complete_conflict_rationale(
+    conflict_id: str,
+    resolution_choice: str,
+    rationale: str | None,
+    fallback_note: str | None = None,
+) -> str:
+    """Ensure new conflict-resolution decisions store conflict ID and resolution choice."""
+    default = f"Resolved {conflict_id} via {resolution_choice}"
+    text = (rationale or "").strip()
+    if text in ("", _DEFAULT_CONFLICT_RATIONALE):
+        note = (fallback_note or "").strip()
+        if note and conflict_id in note and resolution_choice in note:
+            return note
+        return default
+    if conflict_id in text and resolution_choice in text:
+        return text
+    if conflict_id in text and text.lower().rstrip().endswith("via"):
+        return f"{text.rstrip()} {resolution_choice}"
+    if conflict_id not in text and resolution_choice not in text:
+        return f"{text} (Conflict {conflict_id}, Resolution {resolution_choice})"
+    if conflict_id not in text:
+        return f"{text} (Conflict {conflict_id})"
+    return f"{text} (Resolution {resolution_choice})"
+
+
+def validate_pending_diff_metadata(context: SharedProjectContext) -> None:
+    """Ensure pending diff version metadata matches the current context version."""
+    pending = context.pending_diff
+    if pending is None:
+        return
+    expected_base = context.version
+    expected_proposed = context.version + 1
+    expected_diff_id = f"DIFF-{expected_proposed:02d}"
+    mismatches: list[str] = []
+    if pending.base_version != expected_base:
+        mismatches.append(f"base_version {pending.base_version} != {expected_base}")
+    if pending.proposed_version != expected_proposed:
+        mismatches.append(f"proposed_version {pending.proposed_version} != {expected_proposed}")
+    if pending.diff_id != expected_diff_id:
+        mismatches.append(f"diff_id {pending.diff_id!r} != {expected_diff_id!r}")
+    if mismatches:
+        raise ValidationConflictError(
+            message=(
+                "Pending Scope Diff metadata is stale and does not match current context version: "
+                + "; ".join(mismatches)
+            ),
+            code="STALE_PENDING_DIFF",
+            details={
+                "expected": {
+                    "base_version": expected_base,
+                    "proposed_version": expected_proposed,
+                    "diff_id": expected_diff_id,
+                },
+                "actual": {
+                    "base_version": pending.base_version,
+                    "proposed_version": pending.proposed_version,
+                    "diff_id": pending.diff_id,
+                },
+            },
+        )
+
+
+def rebase_pending_diff(
+    pending_diff: ScopeDiffProposal,
+    requirements: list[RequirementNode],
+    new_version: int,
+) -> ScopeDiffProposal:
+    """Rebase staged pending diff metadata onto new_version while preserving staged work."""
+    req_by_id = {r.requirement_id: r.model_copy(deep=True) for r in requirements}
+    old_proposed = {
+        r.requirement_id: r.model_copy(deep=True) for r in pending_diff.proposed_requirements
+    }
+    staged_lines: list[ScopeDiffLine] = []
+    for line in pending_diff.lines:
+        if line.change_type not in ("added", "modified", "removed", "conflicting"):
+            continue
+        cur = req_by_id.get(line.requirement_id)
+        if line.change_type in ("modified", "removed") and cur is not None:
+            line = line.model_copy(
+                update={
+                    "previous_text": cur.description,
+                    "previous_state": cur.state,
+                }
+            )
+        staged_lines.append(line)
+
+    staged_ids = {line.requirement_id for line in staged_lines}
+    proposed_map = {rid: r.model_copy(deep=True) for rid, r in req_by_id.items()}
+    for line in staged_lines:
+        rid = line.requirement_id
+        if line.change_type in ("added", "modified"):
+            if rid in old_proposed:
+                proposed_map[rid] = old_proposed[rid].model_copy(deep=True)
+        elif line.change_type == "removed":
+            proposed_map.pop(rid, None)
+        elif line.change_type == "conflicting":
+            if rid not in proposed_map and rid in old_proposed:
+                proposed_map[rid] = old_proposed[rid].model_copy(deep=True)
+
+    lines = list(staged_lines)
+    for rid, requirement in sorted(req_by_id.items()):
+        if rid in staged_ids:
+            continue
+        lines.append(
+            ScopeDiffLine(
+                requirement_id=rid,
+                title=requirement.title,
+                change_type="unchanged",
+                previous_text=requirement.description,
+                proposed_text=requirement.description,
+                previous_state=requirement.state,
+                proposed_state=requirement.state,
+                source_quote=requirement.source_quote,
+                quote_verified=requirement.quote_verified,
+                downstream_impact=[],
+            )
+        )
+
+    summary = {
+        kind: sum(1 for line in lines if line.change_type == kind)
+        for kind in ("added", "modified", "removed", "conflicting", "unchanged")
+    }
+    proposed_version = new_version + 1
+    return ScopeDiffProposal(
+        diff_id=f"DIFF-{proposed_version:02d}",
+        base_version=new_version,
+        proposed_version=proposed_version,
+        source_input_id=pending_diff.source_input_id,
+        workflow_stage=pending_diff.workflow_stage,
+        lines=lines,
+        summary=summary,
+        proposed_requirements=sorted(
+            proposed_map.values(), key=lambda requirement: requirement.requirement_id
+        ),
+        clarification_note=pending_diff.clarification_note,
+    )
+
+
 def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
     """Module 5: 8-step Scope-as-a-Pull-Request diff computation & human approval gate."""
     ctx = req.project_context
+    validate_pending_diff_metadata(ctx)
     diff = compute_diff_from_context(ctx)
 
     if req.action == "compute":
@@ -161,21 +343,22 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
     if gate.action == "KeepPrevious":
         # Reject staged changes, preserve previous approved state, and restore the pre-conflict state.
         open_primary_cards: dict[str, ConflictCard] = {}
+        resolved_cards: list[ConflictCard] = []
         restored_conflicts: list[ConflictCard] = []
         for c in new_conflicts:
             if c.status == "Open":
                 if c.affected_requirement_ids:
                     open_primary_cards.setdefault(c.affected_requirement_ids[0], c)
-                restored_conflicts.append(
-                    c.model_copy(
-                        update={
-                            "status": "Resolved",
-                            "resolution_choice": "KeepApproved",
-                            "resolved_by": gate.reviewer,
-                            "resolved_at": now,
-                        }
-                    )
+                resolved_card = c.model_copy(
+                    update={
+                        "status": "Resolved",
+                        "resolution_choice": "KeepApproved",
+                        "resolved_by": gate.reviewer,
+                        "resolved_at": now,
+                    }
                 )
+                resolved_cards.append(resolved_card)
+                restored_conflicts.append(resolved_card)
             else:
                 restored_conflicts.append(c)
 
@@ -189,49 +372,112 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
             else:
                 restored_reqs.append(r)
 
-        closed_diff = diff.model_copy(update={"workflow_stage": "KeptPrevious"})
+        conflict_audit = [f"{card.conflict_id}=KeepApproved" for card in resolved_cards]
+        for card in resolved_cards:
+            primary_id = (
+                card.affected_requirement_ids[0] if card.affected_requirement_ids else None
+            )
+            rationale = _complete_conflict_rationale(
+                card.conflict_id, "KeepApproved", gate.note, gate.note
+            )
+            new_decisions.append(
+                DecisionRecord(
+                    decision_id=f"DEC-{len(new_decisions) + 1:03d}",
+                    requirement_id=primary_id or "CONFLICT",
+                    alternatives=[
+                        "AdoptNew",
+                        "KeepApproved",
+                        "MergeCustom",
+                        "RequestClarification",
+                    ],
+                    selected_option="Conflict Resolution: KeepApproved",
+                    rationale=rationale,
+                    owner=gate.reviewer,
+                    timestamp=now,
+                    priority_score=1.0,
+                    conflict_id=card.conflict_id,
+                    resolution_choice="KeepApproved",
+                    downstream_impact=list(card.downstream_impact),
+                )
+            )
+
+        new_version = ctx.version + (1 if resolved_cards else 0)
+        summary_parts = [f"Kept previous approved version v{ctx.version}."]
+        if conflict_audit:
+            summary_parts.append(
+                "Conflict resolutions: " + ", ".join(conflict_audit) + "."
+            )
+        if gate.note:
+            summary_parts.append(gate.note)
+        closed_diff = diff.model_copy(
+            update={"workflow_stage": "KeptPrevious", "proposed_version": new_version}
+        )
         updated_ctx = ctx.model_copy(
             update={
+                "version": new_version,
                 "updated_at": now,
                 "requirements": restored_reqs,
                 "conflicts": restored_conflicts,
+                "decisions": new_decisions,
                 "pending_diff": None,
                 "activity_log": [
                     *new_activities,
                     ActivityEntry(
                         activity_id=f"ACT-{len(new_activities) + 1:03d}",
                         module="M5 Approval Gate",
-                        summary=f"Kept previous approved version v{ctx.version}. {gate.note}".strip(),
+                        summary=" ".join(summary_parts),
                         actor=gate.reviewer,
                     ),
                 ],
             }
         )
+        snapshot_created: VersionSnapshot | None = None
+        if resolved_cards:
+            snapshot_created = build_snapshot(
+                updated_ctx,
+                trigger_action="M5_KEEP_PREVIOUS",
+                summary=(
+                    f"Kept previous requirement state; resolved conflicts: "
+                    f"{', '.join(conflict_audit)} (v{new_version})."
+                ),
+            )
+            updated_ctx = updated_ctx.model_copy(
+                update={"snapshots": [*ctx.snapshots, snapshot_created]}
+            )
         return DiffResponse(
             project_context=updated_ctx,
             scope_diff=closed_diff,
-            snapshot_created=None,
+            snapshot_created=snapshot_created,
             bqs=compute_bqs(updated_ctx),
             assumption_meter=compute_assumption_meter(updated_ctx),
         )
 
     if gate.action == "RequestClarification":
+        targeted_resolutions = _validate_conflict_resolutions(
+            new_conflicts, gate.conflict_resolutions
+        )
+        targeted_conflict_ids = (
+            set(targeted_resolutions)
+            if targeted_resolutions
+            else {c.conflict_id for c in new_conflicts if c.status == "Open"}
+        )
         clarified_reqs: list[RequirementNode] = []
         clarified_conflicts: list[ConflictCard] = []
+        resolved_cards: list[ConflictCard] = []
         target_ids = set(gate.approved_req_ids) | set(gate.rejected_req_ids)
         for c in new_conflicts:
-            if c.status == "Open":
+            if c.status == "Open" and c.conflict_id in targeted_conflict_ids:
                 target_ids.update(c.affected_requirement_ids)
-                clarified_conflicts.append(
-                    c.model_copy(
-                        update={
-                            "status": "Resolved",
-                            "resolution_choice": "RequestClarification",
-                            "resolved_by": gate.reviewer,
-                            "resolved_at": now,
-                        }
-                    )
+                resolved_card = c.model_copy(
+                    update={
+                        "status": "Resolved",
+                        "resolution_choice": "RequestClarification",
+                        "resolved_by": gate.reviewer,
+                        "resolved_at": now,
+                    }
                 )
+                resolved_cards.append(resolved_card)
+                clarified_conflicts.append(resolved_card)
             else:
                 clarified_conflicts.append(c)
         for r in new_reqs:
@@ -248,39 +494,102 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
                     )
             else:
                 clarified_reqs.append(r)
+
+        for card in resolved_cards:
+            res = targeted_resolutions.get(card.conflict_id)
+            raw_rationale = (res.rationale if res is not None and res.rationale else gate.note) or ""
+            rationale = _complete_conflict_rationale(
+                card.conflict_id, "RequestClarification", raw_rationale, gate.note
+            )
+            owner = res.owner if res is not None and res.owner else gate.reviewer
+            primary_id = (
+                card.affected_requirement_ids[0] if card.affected_requirement_ids else None
+            )
+            new_decisions.append(
+                DecisionRecord(
+                    decision_id=f"DEC-{len(new_decisions) + 1:03d}",
+                    requirement_id=primary_id or "CONFLICT",
+                    alternatives=[
+                        "AdoptNew",
+                        "KeepApproved",
+                        "MergeCustom",
+                        "RequestClarification",
+                    ],
+                    selected_option="Conflict Resolution: RequestClarification",
+                    rationale=rationale,
+                    owner=owner,
+                    timestamp=now,
+                    priority_score=1.0,
+                    conflict_id=card.conflict_id,
+                    resolution_choice="RequestClarification",
+                    downstream_impact=list(card.downstream_impact),
+                )
+            )
+        conflict_audit = [
+            f"{card.conflict_id}=RequestClarification" for card in resolved_cards
+        ]
+        new_version = ctx.version + (1 if resolved_cards else 0)
         clar_diff = diff.model_copy(
-            update={"workflow_stage": "ClarificationRequested", "clarification_note": gate.note or "Client clarification requested"}
+            update={
+                "workflow_stage": "ClarificationRequested",
+                "clarification_note": gate.note or "Client clarification requested",
+            }
         )
+        if resolved_cards:
+            clar_diff = rebase_pending_diff(clar_diff, clarified_reqs, new_version)
+        summary_parts = [f"Requested client clarification on diff {diff.diff_id}."]
+        if conflict_audit:
+            summary_parts.append(
+                "Conflict resolutions: " + ", ".join(conflict_audit) + "."
+            )
         updated_ctx = ctx.model_copy(
             update={
+                "version": new_version,
                 "updated_at": now,
                 "requirements": clarified_reqs,
                 "conflicts": clarified_conflicts,
+                "decisions": new_decisions,
                 "pending_diff": clar_diff,
                 "activity_log": [
                     *new_activities,
                     ActivityEntry(
                         activity_id=f"ACT-{len(new_activities) + 1:03d}",
                         module="M5 Approval Gate",
-                        summary=f"Requested client clarification on diff {diff.diff_id}.",
+                        summary=" ".join(summary_parts),
                         actor=gate.reviewer,
                     ),
                 ],
             }
         )
+        snapshot_created: VersionSnapshot | None = None
+        if resolved_cards:
+            snapshot_created = build_snapshot(
+                updated_ctx,
+                trigger_action="M5_REQUEST_CLARIFICATION",
+                summary=(
+                    f"Requested clarification; resolved conflicts: "
+                    f"{', '.join(conflict_audit)} (v{new_version})."
+                ),
+            )
+            updated_ctx = updated_ctx.model_copy(
+                update={"snapshots": [*ctx.snapshots, snapshot_created]}
+            )
         return DiffResponse(
             project_context=updated_ctx,
             scope_diff=clar_diff,
-            snapshot_created=None,
+            snapshot_created=snapshot_created,
             bqs=compute_bqs(updated_ctx),
             assumption_meter=compute_assumption_meter(updated_ctx),
         )
 
     # gate.action == "ApproveMerge"
-    res_map = {r.conflict_id: r for r in gate.conflict_resolutions}
-    open_conflicts = [c for c in new_conflicts if c.status == "Open"]
-    unresolved_ids = [c.conflict_id for c in open_conflicts if c.conflict_id not in res_map]
-    if unresolved_ids:
+    res_map = _validate_conflict_resolutions(new_conflicts, gate.conflict_resolutions)
+    open_ids = {c.conflict_id for c in new_conflicts if c.status == "Open"}
+    resolving_ids = set(res_map)
+    unresolved_ids = sorted(open_ids - resolving_ids)
+    if unresolved_ids and (
+        not resolving_ids or gate.approved_req_ids or gate.rejected_req_ids
+    ):
         raise ValidationConflictError(
             message=f"Cannot merge while open conflicts remain unresolved: {', '.join(unresolved_ids)}",
             code="UNRESOLVED_CONFLICTS_ON_MERGE",
@@ -291,6 +600,7 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
     line_by_req = {l.requirement_id: l for l in diff.lines}
     req_by_id = {r.requirement_id: r for r in new_reqs}
     clarification_ids: set[str] = set()
+    resolved_conflict_audit: list[str] = []
 
     for idx, c in enumerate(new_conflicts):
         if c.status == "Open" and c.conflict_id in res_map:
@@ -378,16 +688,23 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
                     "resolved_at": now,
                 }
             )
+            resolved_conflict_audit.append(f"{c.conflict_id}={res.resolution}")
+            decision_rationale = _complete_conflict_rationale(
+                c.conflict_id, res.resolution, res.rationale
+            )
             new_decisions.append(
                 DecisionRecord(
                     decision_id=f"DEC-{len(new_decisions) + 1:03d}",
                     requirement_id=primary_id or "CONFLICT",
                     alternatives=["AdoptNew", "KeepApproved", "MergeCustom", "RequestClarification"],
                     selected_option=f"Conflict Resolution: {res.resolution}",
-                    rationale=res.rationale,
+                    rationale=decision_rationale,
                     owner=res.owner or gate.reviewer,
                     timestamp=now,
                     priority_score=1.0,
+                    conflict_id=c.conflict_id,
+                    resolution_choice=res.resolution,
+                    downstream_impact=list(c.downstream_impact),
                 )
             )
 
@@ -554,6 +871,10 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
         summary_parts.append(
             f"{len(remaining_staged_lines)} staged change(s) preserved for review."
         )
+    if resolved_conflict_audit:
+        summary_parts.append(
+            "Conflict resolutions: " + ", ".join(resolved_conflict_audit) + "."
+        )
     if gate.note:
         summary_parts.append(gate.note)
 
@@ -577,10 +898,17 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
         }
     )
 
+    snapshot_summary = (
+        f"Merged {diff.diff_id} into v{new_version} ({len(merged_reqs)} requirements)."
+    )
+    if resolved_conflict_audit:
+        snapshot_summary += (
+            " Conflict resolutions: " + ", ".join(resolved_conflict_audit) + "."
+        )
     snapshot = build_snapshot(
         updated_ctx,
         trigger_action="M5_APPROVE_MERGE",
-        summary=f"Merged {diff.diff_id} into v{new_version} ({len(merged_reqs)} requirements).",
+        summary=snapshot_summary,
     )
     updated_ctx = updated_ctx.model_copy(update={"snapshots": [*ctx.snapshots, snapshot]})
 

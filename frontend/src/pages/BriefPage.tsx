@@ -4,7 +4,9 @@ import { extractApiError, fetchApprovedBrief } from '../api/client';
 import { useProjectStore } from '../context/ProjectContext';
 import { BqsPanelCard } from '../components/MetricPanels';
 import { EmptyProjectBanner, ErrorAlert } from '../components/StatusBadges';
-import type { BriefResponse } from '../types/briefready';
+import type { BriefResponse, InterpretationRecord } from '../types/briefready';
+import { evaluateInterpretationContext } from '../utils/decisionContext';
+import type { InterpretationContextStatus } from '../utils/decisionContext';
 
 export const BriefPage: React.FC = () => {
   const { activeProject, upsertProject, loadSeedDemo } = useProjectStore();
@@ -56,6 +58,90 @@ export const BriefPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const approvedInterpretations = data?.brief.approved_interpretations ?? [];
+  const recordedDecisions = data?.brief.decisions_and_rationale ?? [];
+  const clarificationDecisions = recordedDecisions.filter((d) =>
+    /unsure|clarification/i.test(d.selected_option)
+  );
+  const clarificationIds = new Set(clarificationDecisions.map((d) => d.decision_id));
+  const nonClarificationDecisions = recordedDecisions.filter(
+    (d) => !clarificationIds.has(d.decision_id)
+  );
+  const conflictDecisions = nonClarificationDecisions.filter(
+    (d) => Boolean(d.conflict_id) || d.selected_option.startsWith('Conflict Resolution')
+  );
+  const conflictIds = new Set(conflictDecisions.map((d) => d.decision_id));
+  const readingDecisions = nonClarificationDecisions.filter(
+    (d) => !conflictIds.has(d.decision_id)
+  );
+
+  const readingWording = (interp: InterpretationRecord) => {
+    if (interp.review_status === 'SelectedB') {
+      return interp.reading_b.summary || interp.reading_b.interpretation_title;
+    }
+    if (interp.review_status === 'SelectedA') {
+      return interp.reading_a.summary || interp.reading_a.interpretation_title;
+    }
+    return [
+      interp.reading_a.summary || interp.reading_a.interpretation_title,
+      interp.reading_b.summary || interp.reading_b.interpretation_title,
+    ].join(' / ');
+  };
+
+  const readingTitle = (interp: InterpretationRecord) =>
+    interp.review_status === 'SelectedB'
+      ? interp.reading_b.interpretation_title
+      : interp.reading_a.interpretation_title;
+
+  const renderContextWarning = (
+    interp: InterpretationRecord,
+    contextStatus: InterpretationContextStatus,
+    className = ''
+  ) => {
+    if (!contextStatus.stale) return null;
+    const originalWording = readingWording(interp);
+    return (
+      <div
+        role="status"
+        className={`rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950 space-y-1 ${className}`}
+      >
+        <div>
+          <strong>Stale context warning:</strong> Approved interpretation for{' '}
+          {interp.requirement_id} ({readingTitle(interp)}) was approved under an earlier project
+          context; current project is v{activeProject.version}. It has not been rewritten or
+          reconfirmed by the client.
+        </div>
+        {contextStatus.earlierDeadlineMentions.length > 0 && (
+          <div>
+            <strong>Earlier decision context (preserved):</strong> original approved interpretation
+            references {contextStatus.earlierDeadlineMentions.join(', ')} timing
+            {originalWording ? ` — ${originalWording}` : ''}.
+          </div>
+        )}
+        {contextStatus.currentDeadlineContext.length > 0 && (
+          <div>
+            <strong>Current approved deadline context:</strong>{' '}
+            {contextStatus.currentDeadlineContext
+              .map((d) => `${d.requirement_id} — ${d.description}`)
+              .join('; ')}
+            . The earlier decision context and current approved deadline are distinct; the earlier
+            wording is preserved.
+          </div>
+        )}
+        {contextStatus.earlierDeadlineMentions.length === 0 && originalWording && (
+          <div>
+            <strong>Original approved interpretation wording (preserved):</strong>{' '}
+            {originalWording}
+          </div>
+        )}
+        <div>
+          The original interpretation and source quote are preserved and not rewritten or
+          reconfirmed by the client.
+        </div>
+      </div>
+    );
   };
 
   const handleCopy = async () => {
@@ -155,23 +241,43 @@ export const BriefPage: React.FC = () => {
                   </p>
                 ) : (
                   <div className="space-y-2.5">
-                    {data.brief.confirmed_requirements.map((r) => (
-                      <div key={r.requirement_id} className="rounded-lg border border-slate-200 p-3 text-sm">
-                        <div className="flex items-center gap-2 mb-1">
-                          <span className="font-mono text-xs font-bold text-blue-800">
-                            {r.requirement_id}
-                          </span>
-                          <span className="text-xs px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-                            {r.category}
-                          </span>
-                          <span className="font-semibold text-slate-900">{r.title}</span>
+                    {data.brief.confirmed_requirements.map((r) => {
+                      const approvedInterp = approvedInterpretations.find(
+                        (interp) => interp.requirement_id === r.requirement_id
+                      );
+                      const contextStatus = approvedInterp
+                        ? evaluateInterpretationContext(
+                            approvedInterp,
+                            activeProject.requirements,
+                            activeProject.version,
+                            activeProject.decisions
+                          )
+                        : null;
+                      return (
+                        <div
+                          key={r.requirement_id}
+                          className="rounded-lg border border-slate-200 p-3 text-sm"
+                        >
+                          <div className="flex items-center gap-2 mb-1">
+                            <span className="font-mono text-xs font-bold text-blue-800">
+                              {r.requirement_id}
+                            </span>
+                            <span className="text-xs px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                              {r.category}
+                            </span>
+                            <span className="font-semibold text-slate-900">{r.title}</span>
+                          </div>
+                          <p className="text-xs text-slate-700">{r.description}</p>
+                          <div className="text-[11px] text-slate-500 mt-1">
+                            Source quote: "{r.source_quote}" • Verified:{' '}
+                            {r.quote_verified ? 'Yes' : 'No'}
+                          </div>
+                          {approvedInterp &&
+                            contextStatus &&
+                            renderContextWarning(approvedInterp, contextStatus, 'mt-2')}
                         </div>
-                        <p className="text-xs text-slate-700">{r.description}</p>
-                        <div className="text-[11px] text-slate-500 mt-1">
-                          Source quote: "{r.source_quote}" • Verified: {r.quote_verified ? 'Yes' : 'No'}
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -218,21 +324,135 @@ export const BriefPage: React.FC = () => {
 
             <div className="space-y-5">
               <BqsPanelCard bqs={data.bqs} />
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Approved Interpretations &amp; Decisions
+                  Approved Interpretations &amp; Recorded Decisions
                 </h3>
-                <p className="text-xs text-slate-600">
-                  {data.brief.approved_interpretations.length} interpretation(s) •{' '}
-                  {data.brief.decisions_and_rationale.length} recorded decision(s)
-                </p>
-                <ul className="space-y-2 text-xs text-slate-700 pt-1">
-                  {data.brief.decisions_and_rationale.map((d) => (
-                    <li key={d.decision_id} className="border-t border-slate-100 pt-2">
-                      <strong>{d.requirement_id}:</strong> {d.selected_option} — {d.rationale}
-                    </li>
-                  ))}
-                </ul>
+
+                <div className="space-y-2">
+                  <h4 className="text-xs font-semibold uppercase text-slate-500">
+                    Approved Interpretations ({approvedInterpretations.length})
+                  </h4>
+                  {approvedInterpretations.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                      No approved interpretations yet.
+                    </p>
+                  ) : (
+                    approvedInterpretations.map((interp) => {
+                      const contextStatus = evaluateInterpretationContext(
+                        interp,
+                        activeProject.requirements,
+                        activeProject.version,
+                        activeProject.decisions
+                      );
+                      const selectedReadings =
+                        interp.review_status === 'SelectedA'
+                          ? ([['Reading A', interp.reading_a]] as const)
+                          : interp.review_status === 'SelectedB'
+                            ? ([['Reading B', interp.reading_b]] as const)
+                            : ([
+                                ['Reading A', interp.reading_a],
+                                ['Reading B', interp.reading_b],
+                              ] as const);
+                      return (
+                        <div
+                          key={interp.interpretation_id}
+                          className="rounded-lg border border-slate-200 p-3 text-xs space-y-1.5"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-blue-800">
+                              {interp.requirement_id}
+                            </span>
+                            <span className="font-semibold text-slate-900">
+                              {interp.reading_a.interpretation_title}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px]">
+                              {interp.review_status}
+                            </span>
+                          </div>
+                          {selectedReadings.map(([label, reading]) => (
+                            <div key={label} className="text-slate-700">
+                              <strong>{label} (original wording preserved):</strong>{' '}
+                              {reading.summary || reading.interpretation_title}
+                            </div>
+                          ))}
+                          {renderContextWarning(interp, contextStatus)}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <h4 className="text-xs font-semibold uppercase text-slate-500">
+                    Approved Reading Decisions ({readingDecisions.length})
+                  </h4>
+                  {readingDecisions.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                      No approved reading decisions recorded.
+                    </p>
+                  ) : (
+                    <ul className="space-y-2 text-xs text-slate-700">
+                      {readingDecisions.map((d) => (
+                        <li key={d.decision_id} className="border-t border-slate-100 pt-2">
+                          <strong>{d.requirement_id}:</strong> {d.selected_option} — {d.rationale}{' '}
+                          <span className="text-slate-500">
+                            (Owner: {d.owner}
+                            {d.context_version ? `, context v${d.context_version}` : ''})
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
+                {conflictDecisions.length > 0 && (
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-semibold uppercase text-slate-500">
+                      Conflict Resolution Decisions ({conflictDecisions.length})
+                    </h4>
+                    <ul className="space-y-2 text-xs text-slate-700">
+                      {conflictDecisions.map((d) => (
+                        <li key={d.decision_id} className="border-t border-slate-100 pt-2">
+                          <strong>{d.conflict_id || d.requirement_id}:</strong>{' '}
+                          {d.resolution_choice || d.selected_option} — {d.rationale}{' '}
+                          <span className="text-slate-500">
+                            (Owner: {d.owner}
+                            {d.context_version ? `, context v${d.context_version}` : ''})
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 space-y-2">
+                  <h4 className="text-xs font-semibold uppercase text-amber-900">
+                    Clarification Requests — Not Approved Interpretations (
+                    {clarificationDecisions.length})
+                  </h4>
+                  <p className="text-[11px] text-amber-900">
+                    Recorded clarification requests are preserved as historical human decisions.
+                    They do not approve scope, do not count as approved interpretations, and do not
+                    imply client reconfirmation.
+                  </p>
+                  {clarificationDecisions.length === 0 ? (
+                    <p className="text-xs text-amber-900/80">
+                      No clarification requests recorded.
+                    </p>
+                  ) : (
+                    <ul className="space-y-2 text-xs text-amber-950">
+                      {clarificationDecisions.map((d) => (
+                        <li key={d.decision_id} className="border-t border-amber-200/70 pt-2">
+                          <strong>{d.requirement_id}:</strong> {d.selected_option} — {d.rationale}{' '}
+                          <span className="text-amber-900/80">
+                            (Owner: {d.owner}, {new Date(d.timestamp).toLocaleString()})
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               </div>
             </div>
           </div>

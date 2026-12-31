@@ -182,6 +182,10 @@ async def generate_interpretation_for_requirement(
         reading_b=opt_b,
         scope_strip=strip,
         review_status="Pending",
+        source_context_version=context.version,
+        source_requirement_versions={
+            r.requirement_id: r.version for r in context.requirements
+        },
     )
     advisory_rec = raw.get("advisory_recommendation")
     advisory_rat = raw.get("advisory_rationale")

@@ -8,16 +8,23 @@ from fastapi.testclient import TestClient
 
 from app.api.v1.routes import get_llm_client
 from app.core.config import Settings
-from app.core.exceptions import GeminiNotConfiguredError, GeminiUpstreamError
+from app.core.exceptions import (
+    GeminiNotConfiguredError,
+    GeminiUpstreamError,
+    ValidationConflictError,
+)
 from app.llm.gemini_client import GeminiClient
 from app.main import create_app
 from app.models.schemas import (
     BriefRequest,
     ConflictCard,
     ConflictResolutionInput,
+    DecisionRecord,
     DecisionWeights,
     DiffRequest,
+    DiffResponse,
     GateDecisionInput,
+    HumanReadingDecision,
     InterpretationRecord,
     RawClientInput,
     ReadingOption,
@@ -29,6 +36,7 @@ from app.models.schemas import (
     ScopeDiffProposal,
     ScopeStrip,
     SharedProjectContext,
+    VersionSnapshot,
 )
 from app.services.evidence import verify_quote_against_text
 from app.services.graph_engine import (
@@ -567,7 +575,7 @@ def _staged_diff_context() -> SharedProjectContext:
         version=1,
     )
     pending_diff = ScopeDiffProposal(
-        diff_id="DIFF-02",
+        diff_id="DIFF-03",
         base_version=2,
         proposed_version=3,
         source_input_id="IN-02",
@@ -1000,9 +1008,17 @@ def test_keep_previous_restores_previous_requirement_states_and_preserves_histor
         for c in resp.project_context.conflicts
     )
     assert resp.scope_diff.workflow_stage == "KeptPrevious"
-    assert resp.snapshot_created is None
-    assert resp.project_context.version == ctx.version
+    assert resp.snapshot_created is not None
+    assert resp.snapshot_created.version == ctx.version + 1
+    assert resp.snapshot_created.trigger_action == "M5_KEEP_PREVIOUS"
+    assert resp.project_context.version == ctx.version + 1
     assert resp.project_context.pending_diff is None
+    conflict_decisions = [d for d in resp.project_context.decisions if d.conflict_id]
+    assert len(conflict_decisions) == 2
+    assert {d.conflict_id for d in conflict_decisions} == {"CONF-01", "CONF-02"}
+    assert all(d.resolution_choice == "KeepApproved" for d in conflict_decisions)
+    assert all(d.owner == "Reviewer" and d.rationale for d in conflict_decisions)
+    assert all(d.timestamp for d in conflict_decisions)
 
 
 def test_request_clarification_resolves_conflicts_and_moves_items_to_clarification_state() -> None:
@@ -1046,8 +1062,17 @@ def test_request_clarification_resolves_conflicts_and_moves_items_to_clarificati
     assert resp.project_context.pending_diff is not None
     assert resp.project_context.pending_diff.workflow_stage == "ClarificationRequested"
     assert resp.project_context.pending_diff.clarification_note == "Client clarification required"
-    assert resp.snapshot_created is None
-    assert resp.project_context.version == ctx.version
+    assert resp.project_context.pending_diff.base_version == ctx.version + 1
+    assert resp.project_context.pending_diff.proposed_version == ctx.version + 2
+    assert resp.snapshot_created is not None
+    assert resp.snapshot_created.version == ctx.version + 1
+    assert resp.snapshot_created.trigger_action == "M5_REQUEST_CLARIFICATION"
+    assert resp.project_context.version == ctx.version + 1
+    conflict_decisions = [d for d in resp.project_context.decisions if d.conflict_id]
+    assert len(conflict_decisions) == 2
+    assert {d.conflict_id for d in conflict_decisions} == {"CONF-01", "CONF-02"}
+    assert all(d.resolution_choice == "RequestClarification" for d in conflict_decisions)
+    assert all(d.owner == "Reviewer" and d.rationale for d in conflict_decisions)
 
 
 # ---------- Regression Tests: BQS Ambiguity Scoring ----------
@@ -1882,3 +1907,1576 @@ def test_oversized_raw_text_returns_413_before_reaching_llm() -> None:
     assert resp.status_code == 413
     assert resp.json()["error"]["code"] == "INPUT_TOO_LARGE"
     assert calls["count"] == 0
+
+
+# ---------- Regression Tests: Sequential Per-Card Conflict Resolution ----------
+
+def _three_conflict_context() -> SharedProjectContext:
+    rev05 = RequirementRevision(
+        version=2,
+        title="Checkout flow",
+        description="Guest checkout flow",
+        state="Confirmed",
+        approval_status="Approved",
+        source_quote="guest checkout flow",
+        quote_verified=True,
+        change_reason="Prior approval",
+    )
+    rev06 = RequirementRevision(
+        version=1,
+        title="Order tracking",
+        description="Order tracking depends on checkout",
+        state="Confirmed",
+        approval_status="Approved",
+        source_quote="order tracking depends on checkout",
+        quote_verified=True,
+        change_reason="Prior approval",
+    )
+    rev07 = RequirementRevision(
+        version=2,
+        title="Refund workflow",
+        description="Manual refunds only",
+        state="Confirmed",
+        approval_status="Approved",
+        source_quote="manual refunds only",
+        quote_verified=True,
+        change_reason="Prior approval",
+    )
+    rev08 = RequirementRevision(
+        version=1,
+        title="Payment methods",
+        description="Card payments only",
+        state="Confirmed",
+        approval_status="Approved",
+        source_quote="card payments only",
+        quote_verified=True,
+        change_reason="Prior approval",
+    )
+    req05 = RequirementNode(
+        requirement_id="REQ-05",
+        title="Checkout flow",
+        description="Guest checkout flow",
+        source_quote="guest checkout flow",
+        quote_verified=True,
+        state="Conflict",
+        approval_status="Approved",
+        version=2,
+        history=[rev05],
+    )
+    req06 = RequirementNode(
+        requirement_id="REQ-06",
+        title="Order tracking",
+        description="Order tracking depends on checkout",
+        source_quote="order tracking depends on checkout",
+        quote_verified=True,
+        state="Confirmed",
+        approval_status="Approved",
+        depends_on=["REQ-05"],
+        version=1,
+        history=[rev06],
+    )
+    req07 = RequirementNode(
+        requirement_id="REQ-07",
+        title="Refund workflow",
+        description="Manual refunds only",
+        source_quote="manual refunds only",
+        quote_verified=True,
+        state="Conflict",
+        approval_status="Approved",
+        version=2,
+        history=[rev07],
+    )
+    req08 = RequirementNode(
+        requirement_id="REQ-08",
+        title="Payment methods",
+        description="Card payments only",
+        source_quote="card payments only",
+        quote_verified=True,
+        state="Conflict",
+        approval_status="Approved",
+        version=1,
+        history=[rev08],
+    )
+    pending_diff = ScopeDiffProposal(
+        diff_id="DIFF-03",
+        base_version=2,
+        proposed_version=3,
+        source_input_id="IN-02",
+        workflow_stage="InReview",
+        lines=[
+            ScopeDiffLine(
+                requirement_id="REQ-05",
+                title="Checkout flow",
+                change_type="conflicting",
+                previous_text="Guest checkout flow",
+                proposed_text="Checkout with account order tracking",
+                previous_state="Confirmed",
+                proposed_state="Conflict",
+                source_quote="Customers should track their previous orders in their accounts",
+                quote_verified=True,
+                downstream_impact=["REQ-06"],
+                conflict_id="CONF-01",
+            ),
+            ScopeDiffLine(
+                requirement_id="REQ-06",
+                title="Order tracking",
+                change_type="unchanged",
+                previous_text="Order tracking depends on checkout",
+                proposed_text="Order tracking depends on checkout",
+                previous_state="Confirmed",
+                proposed_state="Confirmed",
+                source_quote="order tracking depends on checkout",
+                quote_verified=True,
+                downstream_impact=[],
+            ),
+            ScopeDiffLine(
+                requirement_id="REQ-07",
+                title="Refund workflow",
+                change_type="conflicting",
+                previous_text="Manual refunds only",
+                proposed_text="Automated refunds workflow",
+                previous_state="Confirmed",
+                proposed_state="Conflict",
+                source_quote="Automated refunds can be approved by admins",
+                quote_verified=True,
+                downstream_impact=[],
+                conflict_id="CONF-02",
+            ),
+            ScopeDiffLine(
+                requirement_id="REQ-08",
+                title="Payment methods",
+                change_type="conflicting",
+                previous_text="Card payments only",
+                proposed_text="Card and invoice payments",
+                previous_state="Confirmed",
+                proposed_state="Conflict",
+                source_quote="Card and invoice payments are both required",
+                quote_verified=True,
+                downstream_impact=[],
+                conflict_id="CONF-03",
+            ),
+        ],
+        summary={
+            "added": 0,
+            "modified": 0,
+            "removed": 0,
+            "conflicting": 3,
+            "unchanged": 1,
+        },
+        proposed_requirements=[req05, req06, req07, req08],
+    )
+    return SharedProjectContext(
+        project_id="p-three-conflicts",
+        name="Three Conflict Project",
+        version=2,
+        requirements=[req05, req06, req07, req08],
+        conflicts=[
+            ConflictCard(
+                conflict_id="CONF-01",
+                affected_requirement_ids=["REQ-05", "REQ-06"],
+                original_approved_statement="Guest checkout flow",
+                new_client_statement="Customers should track their previous orders in their accounts",
+                new_input_id="IN-02",
+                new_quote_verified=True,
+                conflict_explanation="Contradicts approved guest checkout",
+                downstream_impact=["REQ-06"],
+                current_version=2,
+                previous_state="Confirmed",
+                proposed_resolution="Adopt account order tracking",
+                status="Open",
+            ),
+            ConflictCard(
+                conflict_id="CONF-02",
+                affected_requirement_ids=["REQ-07"],
+                original_approved_statement="Manual refunds only",
+                new_client_statement="Automated refunds can be approved by admins",
+                new_input_id="IN-02",
+                new_quote_verified=True,
+                conflict_explanation="Changes approved refund workflow",
+                downstream_impact=[],
+                current_version=2,
+                previous_state="Confirmed",
+                proposed_resolution="Keep manual refunds",
+                status="Open",
+            ),
+            ConflictCard(
+                conflict_id="CONF-03",
+                affected_requirement_ids=["REQ-08"],
+                original_approved_statement="Card payments only",
+                new_client_statement="Card and invoice payments are both required",
+                new_input_id="IN-02",
+                new_quote_verified=True,
+                conflict_explanation="Expands approved payment methods",
+                downstream_impact=[],
+                current_version=1,
+                previous_state="Confirmed",
+                proposed_resolution="Merge custom payment scope",
+                status="Open",
+            ),
+        ],
+        pending_diff=pending_diff,
+    )
+
+
+def _resolve_one_conflict(
+    ctx: SharedProjectContext,
+    conflict_id: str,
+    resolution: str,
+    *,
+    custom_merged_text: str | None = None,
+    approved_req_ids: list[str] | None = None,
+    rejected_req_ids: list[str] | None = None,
+) -> DiffResponse:
+    return run_m5_diff_gate(
+        DiffRequest(
+            project_context=ctx,
+            action="apply_gate",
+            gate_decision=GateDecisionInput(
+                action="ApproveMerge",
+                conflict_resolutions=[
+                    ConflictResolutionInput(
+                        conflict_id=conflict_id,
+                        resolution=resolution,  # type: ignore[arg-type]
+                        custom_merged_text=custom_merged_text,
+                        rationale=f"Resolve {conflict_id} via {resolution}",
+                        owner="Reviewer",
+                    )
+                ],
+                approved_req_ids=approved_req_ids or [],
+                rejected_req_ids=rejected_req_ids or [],
+                reviewer="Reviewer",
+                note=f"{conflict_id} resolved with {resolution}",
+            ),
+        )
+    )
+
+
+def test_three_conflicts_resolve_independently_and_sequentially() -> None:
+    initial = _three_conflict_context()
+    initial_reqs = {r.requirement_id: r for r in initial.requirements}
+    initial_cards = {c.conflict_id: c for c in initial.conflicts}
+
+    # --- Step 1: resolve CONF-01 only via AdoptNew ---
+    first = _resolve_one_conflict(initial, "CONF-01", "AdoptNew")
+    ctx1 = first.project_context
+    assert ctx1.version == 3
+    assert first.snapshot_created is not None
+    assert first.snapshot_created.version == 3
+
+    cards1 = {c.conflict_id: c for c in ctx1.conflicts}
+    assert cards1["CONF-01"].status == "Resolved"
+    assert cards1["CONF-01"].resolution_choice == "AdoptNew"
+    assert cards1["CONF-01"].resolved_by == "Reviewer"
+    assert cards1["CONF-01"].resolved_at is not None
+    assert cards1["CONF-01"].original_approved_statement == "Guest checkout flow"
+    assert cards1["CONF-01"].affected_requirement_ids == ["REQ-05", "REQ-06"]
+    assert cards1["CONF-01"].downstream_impact == ["REQ-06"]
+    for cid in ("CONF-02", "CONF-03"):
+        assert cards1[cid].status == "Open"
+        assert cards1[cid].resolution_choice is None
+        assert cards1[cid].resolved_at is None
+        assert cards1[cid].original_approved_statement == initial_cards[cid].original_approved_statement
+        assert cards1[cid].affected_requirement_ids == initial_cards[cid].affected_requirement_ids
+
+    reqs1 = {r.requirement_id: r for r in ctx1.requirements}
+    assert reqs1["REQ-05"].description == "Checkout with account order tracking"
+    assert reqs1["REQ-05"].state == "Confirmed"
+    assert reqs1["REQ-05"].approval_status == "Approved"
+    assert reqs1["REQ-05"].version == 3
+    assert len(reqs1["REQ-05"].history) == 2
+    assert reqs1["REQ-05"].history[0].version == 2
+    assert reqs1["REQ-05"].history[0].description == "Guest checkout flow"
+    assert reqs1["REQ-05"].history[-1].version == 3
+    assert reqs1["REQ-06"].model_dump() == initial_reqs["REQ-06"].model_dump()
+    assert reqs1["REQ-07"].model_dump() == initial_reqs["REQ-07"].model_dump()
+    assert reqs1["REQ-08"].model_dump() == initial_reqs["REQ-08"].model_dump()
+
+    pending1 = ctx1.pending_diff
+    assert pending1 is not None
+    assert {
+        l.conflict_id for l in pending1.lines if l.change_type == "conflicting"
+    } == {"CONF-02", "CONF-03"}
+    line05 = next(l for l in pending1.lines if l.requirement_id == "REQ-05")
+    assert line05.change_type == "unchanged"
+    line06 = next(l for l in pending1.lines if l.requirement_id == "REQ-06")
+    assert line06.change_type == "unchanged"
+    proposed1 = {r.requirement_id for r in pending1.proposed_requirements}
+    assert "REQ-06" in proposed1
+
+    # --- Step 2: resolve CONF-02 only via KeepApproved ---
+    second = _resolve_one_conflict(ctx1, "CONF-02", "KeepApproved")
+    ctx2 = second.project_context
+    assert ctx2.version == 4
+    cards2 = {c.conflict_id: c for c in ctx2.conflicts}
+    assert cards2["CONF-01"].status == "Resolved"
+    assert cards2["CONF-01"].resolution_choice == "AdoptNew"
+    assert cards2["CONF-02"].status == "Resolved"
+    assert cards2["CONF-02"].resolution_choice == "KeepApproved"
+    assert cards2["CONF-02"].original_approved_statement == "Manual refunds only"
+    assert cards2["CONF-03"].status == "Open"
+    assert cards2["CONF-03"].resolution_choice is None
+
+    reqs2 = {r.requirement_id: r for r in ctx2.requirements}
+    assert reqs2["REQ-07"].state == "Confirmed"
+    assert reqs2["REQ-07"].approval_status == "Approved"
+    assert reqs2["REQ-07"].description == "Manual refunds only"
+    assert reqs2["REQ-07"].version == 2
+    assert len(reqs2["REQ-07"].history) == 1
+    assert reqs2["REQ-05"].description == "Checkout with account order tracking"
+    assert reqs2["REQ-05"].version == 3
+    assert reqs2["REQ-06"].model_dump() == initial_reqs["REQ-06"].model_dump()
+    assert reqs2["REQ-08"].model_dump() == initial_reqs["REQ-08"].model_dump()
+
+    pending2 = ctx2.pending_diff
+    assert pending2 is not None
+    assert {
+        l.conflict_id for l in pending2.lines if l.change_type == "conflicting"
+    } == {"CONF-03"}
+
+    # --- Step 3: resolve final CONF-03 via MergeCustom ---
+    third = _resolve_one_conflict(
+        ctx2,
+        "CONF-03",
+        "MergeCustom",
+        custom_merged_text="Card payments plus invoicing",
+    )
+    ctx3 = third.project_context
+    assert ctx3.version == 5
+    assert all(c.status == "Resolved" for c in ctx3.conflicts)
+    cards3 = {c.conflict_id: c for c in ctx3.conflicts}
+    assert cards3["CONF-03"].resolution_choice == "MergeCustom"
+    assert cards3["CONF-03"].custom_merged_text == "Card payments plus invoicing"
+    assert cards3["CONF-03"].original_approved_statement == "Card payments only"
+
+    reqs3 = {r.requirement_id: r for r in ctx3.requirements}
+    assert reqs3["REQ-08"].description == "Card payments plus invoicing"
+    assert reqs3["REQ-08"].state == "Confirmed"
+    assert reqs3["REQ-08"].approval_status == "Approved"
+    assert reqs3["REQ-08"].version == 2
+    assert len(reqs3["REQ-08"].history) == 2
+    assert reqs3["REQ-08"].history[0].version == 1
+    assert reqs3["REQ-06"].model_dump() == initial_reqs["REQ-06"].model_dump()
+    assert ctx3.pending_diff is None
+    assert [s.version for s in ctx3.snapshots] == [3, 4, 5]
+
+    # Duplicate submission against an already-resolved card is rejected.
+    with pytest.raises(ValidationConflictError) as exc_already:
+        _resolve_one_conflict(ctx3, "CONF-01", "AdoptNew")
+    assert exc_already.value.code == "CONFLICT_ALREADY_RESOLVED"
+    assert exc_already.value.status_code == 409
+
+
+def test_duplicate_conflict_resolution_submissions_are_rejected() -> None:
+    ctx = _three_conflict_context()
+    duplicate_payload = DiffRequest(
+        project_context=ctx,
+        action="apply_gate",
+        gate_decision=GateDecisionInput(
+            action="ApproveMerge",
+            conflict_resolutions=[
+                ConflictResolutionInput(
+                    conflict_id="CONF-01",
+                    resolution="AdoptNew",
+                    rationale="first",
+                    owner="Reviewer",
+                ),
+                ConflictResolutionInput(
+                    conflict_id="CONF-01",
+                    resolution="KeepApproved",
+                    rationale="duplicate",
+                    owner="Reviewer",
+                ),
+            ],
+            approved_req_ids=[],
+            rejected_req_ids=[],
+            reviewer="Reviewer",
+        ),
+    )
+    with pytest.raises(ValidationConflictError) as exc_dup:
+        run_m5_diff_gate(duplicate_payload)
+    assert exc_dup.value.code == "DUPLICATE_CONFLICT_RESOLUTION"
+    assert exc_dup.value.status_code == 409
+    assert exc_dup.value.details == {"duplicate_conflict_ids": ["CONF-01"]}
+
+    client = TestClient(create_app())
+    resp = client.post("/api/v1/diff", json=duplicate_payload.model_dump())
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "DUPLICATE_CONFLICT_RESOLUTION"
+
+
+def test_partial_conflict_resolution_does_not_allow_staged_merge_while_conflicts_remain_open() -> None:
+    ctx = _three_conflict_context()
+    with pytest.raises(ValidationConflictError) as exc_info:
+        _resolve_one_conflict(
+            ctx,
+            "CONF-01",
+            "AdoptNew",
+            approved_req_ids=["REQ-06"],
+        )
+    assert exc_info.value.code == "UNRESOLVED_CONFLICTS_ON_MERGE"
+    assert exc_info.value.details["unresolved_conflict_ids"] == ["CONF-02", "CONF-03"]
+
+
+def test_targeted_request_clarification_resolves_one_card_and_preserves_others() -> None:
+    ctx = _three_conflict_context()
+
+    def clarify_one(project_ctx: SharedProjectContext, conflict_id: str) -> DiffResponse:
+        return run_m5_diff_gate(
+            DiffRequest(
+                project_context=project_ctx,
+                action="apply_gate",
+                gate_decision=GateDecisionInput(
+                    action="RequestClarification",
+                    conflict_resolutions=[
+                        ConflictResolutionInput(
+                            conflict_id=conflict_id,
+                            resolution="RequestClarification",
+                            rationale="Need client clarification",
+                            owner="Reviewer",
+                        )
+                    ],
+                    approved_req_ids=[],
+                    rejected_req_ids=[],
+                    reviewer="Reviewer",
+                    note=f"Clarify {conflict_id}",
+                ),
+            )
+        )
+
+    first = clarify_one(ctx, "CONF-01")
+    ctx1 = first.project_context
+    cards1 = {c.conflict_id: c for c in ctx1.conflicts}
+    assert cards1["CONF-01"].status == "Resolved"
+    assert cards1["CONF-01"].resolution_choice == "RequestClarification"
+    assert cards1["CONF-02"].status == "Open"
+    assert cards1["CONF-03"].status == "Open"
+    reqs1 = {r.requirement_id: r for r in ctx1.requirements}
+    assert reqs1["REQ-05"].state == "Unclear"
+    assert reqs1["REQ-05"].approval_status == "NeedsClarification"
+    assert reqs1["REQ-05"].description == "Guest checkout flow"
+    assert reqs1["REQ-05"].version == 2
+    assert len(reqs1["REQ-05"].history) == 1
+    assert reqs1["REQ-06"].approval_status == "NeedsClarification"
+    assert reqs1["REQ-07"].state == "Conflict"
+    assert reqs1["REQ-07"].approval_status == "Approved"
+    assert reqs1["REQ-08"].state == "Conflict"
+    assert reqs1["REQ-08"].approval_status == "Approved"
+    assert ctx1.pending_diff is not None
+    assert ctx1.pending_diff.workflow_stage == "ClarificationRequested"
+
+    second = clarify_one(ctx1, "CONF-02")
+    ctx2 = second.project_context
+    cards2 = {c.conflict_id: c for c in ctx2.conflicts}
+    assert cards2["CONF-01"].status == "Resolved"
+    assert cards2["CONF-02"].status == "Resolved"
+    assert cards2["CONF-03"].status == "Open"
+    reqs2 = {r.requirement_id: r for r in ctx2.requirements}
+    assert reqs2["REQ-07"].state == "Unclear"
+    assert reqs2["REQ-07"].approval_status == "NeedsClarification"
+    assert reqs2["REQ-08"].state == "Conflict"
+    assert ctx1.version == ctx.version + 1
+    assert first.snapshot_created is not None
+    assert first.snapshot_created.version == ctx.version + 1
+    assert ctx1.pending_diff is not None
+    assert ctx1.pending_diff.base_version == ctx1.version
+    assert ctx1.pending_diff.proposed_version == ctx1.version + 1
+    first_decisions = [d for d in ctx1.decisions if d.conflict_id]
+    assert [(d.conflict_id, d.resolution_choice) for d in first_decisions] == [
+        ("CONF-01", "RequestClarification")
+    ]
+    assert second.snapshot_created is not None
+    assert second.snapshot_created.version == ctx1.version + 1
+    assert ctx2.version == ctx1.version + 1
+    second_decisions = [d for d in ctx2.decisions if d.conflict_id]
+    assert [(d.conflict_id, d.resolution_choice) for d in second_decisions] == [
+        ("CONF-01", "RequestClarification"),
+        ("CONF-02", "RequestClarification"),
+    ]
+
+    with pytest.raises(ValidationConflictError) as exc_already:
+        clarify_one(ctx2, "CONF-01")
+    assert exc_already.value.code == "CONFLICT_ALREADY_RESOLVED"
+
+
+# ---------- Regression Tests: Replay / Scope Diff Consistency ----------
+
+def test_stale_pending_diff_metadata_rejected_before_gate() -> None:
+    ctx = _staged_diff_context()
+    stale = ctx.model_copy(update={"version": ctx.version + 1})
+    with pytest.raises(ValidationConflictError) as exc_gate:
+        run_m5_diff_gate(
+            DiffRequest(
+                project_context=stale,
+                action="apply_gate",
+                gate_decision=GateDecisionInput(
+                    action="ApproveMerge",
+                    conflict_resolutions=[
+                        ConflictResolutionInput(
+                            conflict_id="CONF-01",
+                            resolution="AdoptNew",
+                            rationale="stale",
+                            owner="Reviewer",
+                        )
+                    ],
+                    approved_req_ids=[],
+                    rejected_req_ids=[],
+                    reviewer="Reviewer",
+                ),
+            )
+        )
+    assert exc_gate.value.code == "STALE_PENDING_DIFF"
+    assert exc_gate.value.status_code == 409
+
+    with pytest.raises(ValidationConflictError) as exc_compute:
+        run_m5_diff_gate(DiffRequest(project_context=stale, action="compute"))
+    assert exc_compute.value.code == "STALE_PENDING_DIFF"
+
+
+def test_assumption_meter_deduplicates_and_excludes_open_conflict_affected_downstream() -> None:
+    req01 = _bqs_req("REQ-01", state="Confirmed", approval="Approved")
+    req02 = _bqs_req("REQ-02", state="Confirmed", approval="Approved").model_copy(
+        update={"depends_on": ["REQ-01"]}
+    )
+    req03 = _bqs_req("REQ-03", state="Confirmed", approval="Approved")
+    duplicate_req02 = _bqs_req("REQ-02", state="Confirmed", approval="Approved")
+    ctx = _bqs_context(
+        [req01, req02, req03, duplicate_req02],
+        conflicts=[_bqs_conflict("CONF-01", ["REQ-01", "REQ-02"])],
+    )
+
+    meter = compute_assumption_meter(ctx)
+
+    assert meter.total_count == 3
+    assert meter.unresolved_count == 2
+    assert meter.unconfirmed_percentage == 75.0
+    assert meter.confirmed_percentage == 25.0
+    assert meter.high_blocking_unresolved == ["REQ-01", "REQ-02"]
+
+
+def _replay_design_context() -> SharedProjectContext:
+    base = _three_conflict_context()
+    req02 = RequirementNode(
+        requirement_id="REQ-02",
+        title="Storefront design",
+        description="Modern and attractive storefront design",
+        source_quote="modern storefront design",
+        quote_verified=True,
+        state="Unclear",
+        approval_status="Pending",
+        version=1,
+    )
+    req09 = RequirementNode(
+        requirement_id="REQ-09",
+        title="Loyalty program",
+        description="Loyalty rewards program",
+        source_quote="loyalty rewards",
+        quote_verified=True,
+        state="Confirmed",
+        approval_status="Pending",
+        version=1,
+    )
+    interp09 = InterpretationRecord(
+        interpretation_id="INT-09",
+        requirement_id="REQ-09",
+        source_statement="loyalty rewards",
+        reading_a=ReadingOption(
+            label="A", interpretation_title="Basic loyalty", summary="Points only"
+        ),
+        reading_b=ReadingOption(
+            label="B", interpretation_title="Full loyalty", summary="Tiers and points"
+        ),
+        scope_strip=ScopeStrip(
+            reading_a_screens=1,
+            reading_a_tables=0,
+            reading_a_dependencies=0,
+            reading_b_screens=2,
+            reading_b_tables=1,
+            reading_b_dependencies=0,
+            blocking_impact_b=0.0,
+            scope_divergence_d=0.5,
+            priority_score_p=0.2,
+        ),
+        review_status="Pending",
+    )
+    pending = base.pending_diff.model_copy(
+        update={
+            "diff_id": "DIFF-11",
+            "base_version": 10,
+            "proposed_version": 11,
+            "proposed_requirements": [
+                *[r.model_copy(deep=True) for r in base.pending_diff.proposed_requirements],
+                req02.model_copy(deep=True),
+                req09.model_copy(deep=True),
+            ],
+        }
+    )
+    return base.model_copy(
+        update={
+            "project_id": "p-replay-e2e",
+            "name": "Replay E2E Project",
+            "version": 10,
+            "requirements": [
+                *[r.model_copy(deep=True) for r in base.requirements],
+                req02,
+                req09,
+            ],
+            "interpretations": [interp09],
+            "pending_diff": pending,
+            "snapshots": [],
+            "activity_log": [],
+        }
+    )
+
+
+class _DesignReplyLLM:
+    async def reconcile_reply(
+        self, reply_text: str, existing_requirements: list[RequirementNode]
+    ) -> dict[str, Any]:
+        return {
+            "changes": [
+                {
+                    "change_kind": "modification",
+                    "target_requirement_id": "REQ-02",
+                    "title": "Storefront design",
+                    "proposed_description": "Minimalist design",
+                    "category": "functional",
+                    "source_quote": "minimalist design",
+                    "depends_on": [],
+                    "conflict_explanation": "",
+                    "proposed_resolution": "Apply minimalist design",
+                }
+            ]
+        }
+
+
+@pytest.mark.asyncio
+async def test_replay_scope_diff_consistency_end_to_end() -> None:
+    current = _replay_design_context()
+
+    # 1-2. Three sequential conflict resolutions, each shown in Decision Replay.
+    expected_versions = [11, 12, 13]
+    conflict_ids = ["CONF-01", "CONF-02", "CONF-03"]
+    for expected_version, conflict_id in zip(expected_versions, conflict_ids):
+        response = _resolve_one_conflict(current, conflict_id, "AdoptNew")
+        current = response.project_context
+        assert current.version == expected_version
+        assert response.snapshot_created is not None
+        assert response.snapshot_created.version == expected_version
+
+        snapshot = next(s for s in current.snapshots if s.version == expected_version)
+        assert snapshot.trigger_action == "M5_APPROVE_MERGE"
+        assert conflict_id in snapshot.summary
+        assert "AdoptNew" in snapshot.summary
+
+        decisions = [d for d in snapshot.decisions if d.conflict_id == conflict_id]
+        assert len(decisions) == 1
+        decision = decisions[0]
+        assert decision.resolution_choice == "AdoptNew"
+        assert decision.owner == "Reviewer"
+        assert decision.rationale
+        assert decision.timestamp
+        card = next(c for c in snapshot.conflicts if c.conflict_id == conflict_id)
+        assert card.status == "Resolved"
+        assert card.resolution_choice == "AdoptNew"
+        assert card.original_approved_statement
+
+        replayed = generate_approved_brief(
+            BriefRequest(project_context=current, snapshot_version=expected_version)
+        )
+        assert replayed.replay_version == expected_version
+        assert any(
+            d.conflict_id == conflict_id and d.resolution_choice == "AdoptNew"
+            for d in replayed.brief.decisions_and_rationale
+        )
+        assert replayed.project_context.version == current.version
+
+    # 3. Stage pending REQ-02 minimalist design modification.
+    reconcile_response = await run_m4_reconcile(
+        ReconcileRequest(
+            project_context=current,
+            reply_text="Please change the storefront design to a minimalist design.",
+        ),
+        _DesignReplyLLM(),  # type: ignore[arg-type]
+    )
+    current = reconcile_response.project_context
+    assert current.version == 13
+    pending = current.pending_diff
+    assert pending is not None
+    assert pending.diff_id == "DIFF-14"
+    assert pending.base_version == 13
+    assert pending.proposed_version == 14
+    line02 = next(l for l in pending.lines if l.requirement_id == "REQ-02")
+    assert line02.change_type == "modified"
+    assert line02.previous_text == "Modern and attractive storefront design"
+    assert line02.proposed_text == "Minimalist design"
+    proposed02 = next(
+        r for r in pending.proposed_requirements if r.requirement_id == "REQ-02"
+    )
+    assert proposed02.description == "Minimalist design"
+    current_req02 = next(r for r in current.requirements if r.requirement_id == "REQ-02")
+    assert current_req02.description == "Modern and attractive storefront design"
+
+    # 4-5. Intervening human decision must rebase pending diff metadata.
+    decision_response = await run_readings_and_decision(
+        ReadingsRequest(
+            project_context=current,
+            requirement_id="REQ-09",
+            action="decide",
+            human_decision=HumanReadingDecision(
+                selected_option="SelectedA",
+                rationale="Start with points-only loyalty",
+                owner="Product Owner",
+            ),
+        ),
+        ScriptedFakeLLM(),
+    )
+    current = decision_response.project_context
+    assert current.version == 14
+    pending = current.pending_diff
+    assert pending is not None
+    assert pending.diff_id == "DIFF-15"
+    assert pending.base_version == 14
+    assert pending.proposed_version == 15
+    line02 = next(l for l in pending.lines if l.requirement_id == "REQ-02")
+    assert line02.change_type == "modified"
+    assert line02.proposed_text == "Minimalist design"
+    proposed02 = next(
+        r for r in pending.proposed_requirements if r.requirement_id == "REQ-02"
+    )
+    assert proposed02.description == "Minimalist design"
+
+    snapshot14 = next(s for s in current.snapshots if s.version == 14)
+    req02_v14 = next(r for r in snapshot14.requirements if r.requirement_id == "REQ-02")
+    assert req02_v14.description == "Modern and attractive storefront design"
+    assert any("CONF-01=AdoptNew" in a.summary for a in snapshot14.activity_log)
+    assert any(a.module == "M3 Decision Support" for a in snapshot14.activity_log)
+
+    # 6-8. Approval produces v15 snapshot with approved minimalist design; v14 stays historical.
+    approval_response = run_m5_diff_gate(
+        DiffRequest(
+            project_context=current,
+            action="apply_gate",
+            gate_decision=GateDecisionInput(
+                action="ApproveMerge",
+                conflict_resolutions=[],
+                approved_req_ids=["REQ-02"],
+                rejected_req_ids=[],
+                reviewer="Reviewer",
+                note="Approve minimalist design",
+            ),
+        )
+    )
+    current = approval_response.project_context
+    assert approval_response.snapshot_created is not None
+    assert approval_response.snapshot_created.version == 15
+    assert current.version == 15
+    assert current.pending_diff is None
+
+    snapshot15 = next(s for s in current.snapshots if s.version == 15)
+    req02_v15 = next(r for r in snapshot15.requirements if r.requirement_id == "REQ-02")
+    assert req02_v15.description == "Minimalist design"
+    assert req02_v15.state == "Confirmed"
+    assert req02_v15.approval_status == "Approved"
+    snapshot14_after = next(s for s in current.snapshots if s.version == 14)
+    assert next(
+        r for r in snapshot14_after.requirements if r.requirement_id == "REQ-02"
+    ).description == "Modern and attractive storefront design"
+    assert any(
+        "M4 Interactive Update" in a.module or "M4" in a.module
+        for a in snapshot14.activity_log
+    )
+
+    # 9. Stored snapshot metrics match replayed metrics.
+    for snap in (snapshot14_after, snapshot15):
+        replayed = generate_approved_brief(
+            BriefRequest(project_context=current, snapshot_version=snap.version)
+        )
+        assert replayed.bqs.total_score == snap.bqs_score
+        assert (
+            replayed.assumption_meter.unconfirmed_percentage
+            == snap.assumption_unconfirmed_pct
+        )
+
+    # 10. Viewing historical versions with current overrides never leaks or mutates current state.
+    current_before = current.model_dump()
+    current_with_overrides = current.model_copy(
+        update={"brief_overrides": {"overview": "Current v15 edited overview"}}
+    )
+    with_overrides_before = current_with_overrides.model_dump()
+    replay14 = generate_approved_brief(
+        BriefRequest(
+            project_context=current_with_overrides,
+            snapshot_version=14,
+            brief_overrides={"overview": "CURRENT LEAK SHOULD NOT APPEAR"},
+        )
+    )
+    assert replay14.replay_version == 14
+    assert replay14.brief.version == 14
+    assert replay14.brief.overview != "CURRENT LEAK SHOULD NOT APPEAR"
+    assert replay14.brief.overview != "Current v15 edited overview"
+    assert replay14.project_context.brief_overrides == {
+        "overview": "Current v15 edited overview"
+    }
+    assert current_with_overrides.model_dump() == with_overrides_before
+    assert current.model_dump() == current_before
+
+
+def test_conf03_adopt_new_produces_complete_rationale() -> None:
+    ctx = _three_conflict_context()
+    resp = run_m5_diff_gate(
+        DiffRequest(
+            project_context=ctx,
+            action="apply_gate",
+            gate_decision=GateDecisionInput(
+                action="ApproveMerge",
+                conflict_resolutions=[
+                    ConflictResolutionInput(
+                        conflict_id="CONF-03",
+                        resolution="AdoptNew",
+                        rationale="Resolved CONF-03 via",
+                        owner="Reviewer",
+                    )
+                ],
+                approved_req_ids=[],
+                rejected_req_ids=[],
+                reviewer="Reviewer",
+                note="Resolved CONF-03 via AdoptNew",
+            ),
+        )
+    )
+
+    decision = next(d for d in resp.project_context.decisions if d.conflict_id == "CONF-03")
+    assert decision.rationale == "Resolved CONF-03 via AdoptNew"
+    assert decision.conflict_id == "CONF-03"
+    assert decision.resolution_choice == "AdoptNew"
+    assert decision.owner == "Reviewer"
+    assert decision.timestamp
+    assert decision.requirement_id == "REQ-08"
+    assert decision.downstream_impact == []
+
+    assert resp.snapshot_created is not None
+    snap_decision = next(
+        d for d in resp.snapshot_created.decisions if d.conflict_id == "CONF-03"
+    )
+    assert snap_decision.rationale == "Resolved CONF-03 via AdoptNew"
+
+    replay = generate_approved_brief(
+        BriefRequest(
+            project_context=resp.project_context,
+            snapshot_version=resp.snapshot_created.version,
+        )
+    )
+    replay_decision = next(
+        d for d in replay.brief.decisions_and_rationale if d.conflict_id == "CONF-03"
+    )
+    assert replay_decision.rationale == "Resolved CONF-03 via AdoptNew"
+
+
+def test_all_conflict_resolution_choices_store_complete_audit_info() -> None:
+    scenarios = [
+        ("CONF-01", "REQ-05", "AdoptNew", None, ""),
+        ("CONF-02", "REQ-07", "KeepApproved", None, ""),
+        ("CONF-03", "REQ-08", "MergeCustom", "Card and invoice payments", "Keep both payment options"),
+    ]
+    for conflict_id, expected_req_id, resolution, custom_text, rationale_input in scenarios:
+        ctx = _three_conflict_context()
+        resp = run_m5_diff_gate(
+            DiffRequest(
+                project_context=ctx,
+                action="apply_gate",
+                gate_decision=GateDecisionInput(
+                    action="ApproveMerge",
+                    conflict_resolutions=[
+                        ConflictResolutionInput(
+                            conflict_id=conflict_id,
+                            resolution=resolution,  # type: ignore[arg-type]
+                            custom_merged_text=custom_text,
+                            rationale=rationale_input,
+                            owner="Auditor",
+                        )
+                    ],
+                    approved_req_ids=[],
+                    rejected_req_ids=[],
+                    reviewer="Auditor",
+                    note="",
+                ),
+            )
+        )
+        decision = next(
+            d for d in resp.project_context.decisions if d.conflict_id == conflict_id
+        )
+        assert decision.conflict_id == conflict_id
+        assert decision.resolution_choice == resolution
+        assert decision.owner == "Auditor"
+        assert decision.timestamp
+        assert decision.requirement_id == expected_req_id
+        assert decision.downstream_impact == (["REQ-06"] if conflict_id == "CONF-01" else [])
+        if rationale_input:
+            assert rationale_input in decision.rationale
+            assert conflict_id in decision.rationale
+            assert resolution in decision.rationale
+        else:
+            assert decision.rationale == f"Resolved {conflict_id} via {resolution}"
+        assert resp.snapshot_created is not None
+        assert any(
+            d.conflict_id == conflict_id and d.rationale == decision.rationale
+            for d in resp.snapshot_created.decisions
+        )
+
+    # Gate KeepPrevious
+    keep_ctx = _conflict_only_context()
+    keep = run_m5_diff_gate(
+        DiffRequest(
+            project_context=keep_ctx,
+            action="apply_gate",
+            gate_decision=GateDecisionInput(
+                action="KeepPrevious",
+                approved_req_ids=[],
+                rejected_req_ids=[],
+                reviewer="Auditor",
+                note="",
+            ),
+        )
+    )
+    keep_decisions = [d for d in keep.project_context.decisions if d.conflict_id]
+    assert {d.conflict_id for d in keep_decisions} == {"CONF-01", "CONF-02"}
+    for decision in keep_decisions:
+        assert decision.resolution_choice == "KeepApproved"
+        assert decision.rationale == f"Resolved {decision.conflict_id} via KeepApproved"
+        assert decision.owner == "Auditor" and decision.timestamp
+        assert decision.requirement_id == ("REQ-01" if decision.conflict_id == "CONF-01" else "REQ-02")
+    assert keep.snapshot_created is not None
+
+    # Gate RequestClarification (targeted)
+    clarify_ctx = _three_conflict_context()
+    clarify = run_m5_diff_gate(
+        DiffRequest(
+            project_context=clarify_ctx,
+            action="apply_gate",
+            gate_decision=GateDecisionInput(
+                action="RequestClarification",
+                conflict_resolutions=[
+                    ConflictResolutionInput(
+                        conflict_id="CONF-01",
+                        resolution="RequestClarification",
+                        rationale="",
+                        owner="Auditor",
+                    )
+                ],
+                approved_req_ids=[],
+                rejected_req_ids=[],
+                reviewer="Auditor",
+                note="Need client clarification",
+            ),
+        )
+    )
+    clarify_decision = next(
+        d for d in clarify.project_context.decisions if d.conflict_id == "CONF-01"
+    )
+    assert clarify_decision.resolution_choice == "RequestClarification"
+    assert "CONF-01" in clarify_decision.rationale
+    assert "RequestClarification" in clarify_decision.rationale
+    assert clarify_decision.owner == "Auditor" and clarify_decision.timestamp
+    assert clarify_decision.requirement_id == "REQ-05"
+    assert clarify_decision.downstream_impact == ["REQ-06"]
+    assert clarify.snapshot_created is not None
+
+
+def test_historical_snapshot_rationale_is_not_backfilled_or_mutated() -> None:
+    legacy_decision = DecisionRecord(
+        decision_id="DEC-001",
+        requirement_id="REQ-11",
+        alternatives=["AdoptNew", "KeepApproved", "MergeCustom", "RequestClarification"],
+        selected_option="Conflict Resolution: AdoptNew",
+        rationale="Resolved CONF-03 via",
+        owner="Reviewer",
+        timestamp="2026-01-01T00:00:00+00:00",
+        conflict_id="CONF-03",
+        resolution_choice="AdoptNew",
+    )
+    legacy_snapshot = VersionSnapshot(
+        version=14,
+        timestamp="2026-01-01T00:00:00+00:00",
+        trigger_action="M5_APPROVE_MERGE",
+        summary="Legacy snapshot",
+        requirements=[],
+        interpretations=[],
+        decisions=[legacy_decision],
+        conflicts=[],
+        bqs_score=0.0,
+        assumption_unconfirmed_pct=100.0,
+    )
+    req11 = RequirementNode(
+        requirement_id="REQ-11",
+        title="15-day deadline",
+        description="Delivery within 15 days",
+        source_quote="15-day deadline",
+        quote_verified=True,
+        state="Confirmed",
+        approval_status="Approved",
+    )
+    ctx = SharedProjectContext(
+        project_id="p-legacy-snapshot",
+        name="Legacy Snapshot Project",
+        version=15,
+        requirements=[req11],
+        snapshots=[legacy_snapshot],
+    )
+    before = ctx.model_dump()
+    resp = generate_approved_brief(
+        BriefRequest(project_context=ctx, snapshot_version=14)
+    )
+
+    assert resp.brief.decisions_and_rationale[0].rationale == "Resolved CONF-03 via"
+    assert resp.project_context.model_dump() == before
+    assert ctx.snapshots[0].decisions[0].rationale == "Resolved CONF-03 via"
+
+
+def _decision_submission_context() -> SharedProjectContext:
+    req02 = RequirementNode(
+        requirement_id="REQ-02",
+        title="Simple checkout process",
+        description="Checkout flow described as simple",
+        source_quote="simple checkout process",
+        quote_verified=True,
+        state="Unclear",
+        approval_status="Pending",
+        version=1,
+    )
+    interp02 = InterpretationRecord(
+        interpretation_id="INT-02",
+        requirement_id="REQ-02",
+        source_statement="simple checkout process",
+        reading_a=ReadingOption(
+            label="A", interpretation_title="Guest Checkout", summary="No login required"
+        ),
+        reading_b=ReadingOption(
+            label="B", interpretation_title="Account Checkout", summary="Requires account login"
+        ),
+        scope_strip=ScopeStrip(
+            reading_a_screens=1,
+            reading_a_tables=0,
+            reading_a_dependencies=0,
+            reading_b_screens=2,
+            reading_b_tables=1,
+            reading_b_dependencies=0,
+            blocking_impact_b=0.0,
+            scope_divergence_d=0.5,
+            priority_score_p=0.2,
+        ),
+        review_status="Pending",
+    )
+    return SharedProjectContext(
+        project_id="p-decision-duplicate",
+        name="Decision Duplicate Project",
+        version=1,
+        requirements=[req02],
+        interpretations=[interp02],
+    )
+
+
+@pytest.mark.asyncio
+async def test_duplicate_human_decision_is_prevented_and_different_decisions_allowed() -> None:
+    ctx = _decision_submission_context()
+    first_request = ReadingsRequest(
+        project_context=ctx,
+        requirement_id="REQ-02",
+        action="decide",
+        human_decision=HumanReadingDecision(
+            selected_option="Unsure",
+            rationale="Need client clarification on checkout",
+            owner="Reviewer",
+        ),
+    )
+    first = await run_readings_and_decision(first_request, ScriptedFakeLLM())
+    ctx1 = first.project_context
+    assert ctx1.version == 2
+    assert len(ctx1.decisions) == 1
+    assert ctx1.decisions[0].requirement_id == "REQ-02"
+    assert ctx1.decisions[0].selected_option == "Unsure / Request Clarification"
+    assert ctx1.decisions[0].rationale == "Need client clarification on checkout"
+    assert ctx1.decisions[0].owner == "Reviewer"
+    assert ctx1.decisions[0].context_version == 2
+    assert ctx1.requirements[0].approval_status == "NeedsClarification"
+    assert [s.version for s in ctx1.snapshots] == [2]
+    assert ctx1.snapshots[-1].decisions[-1].rationale == "Need client clarification on checkout"
+    assert ctx1.snapshots[-1].decisions[-1].owner == "Reviewer"
+
+    ctx1_before_duplicate = ctx1.model_dump()
+    duplicate_request = ReadingsRequest(
+        project_context=ctx1,
+        requirement_id="REQ-02",
+        action="decide",
+        human_decision=HumanReadingDecision(
+            selected_option="Unsure",
+            rationale="Need client clarification on checkout",
+            owner="Reviewer",
+        ),
+    )
+    with pytest.raises(ValidationConflictError) as exc_dup:
+        await run_readings_and_decision(duplicate_request, ScriptedFakeLLM())
+    assert exc_dup.value.code == "DUPLICATE_DECISION"
+    assert exc_dup.value.status_code == 409
+    assert "Duplicate decision submission prevented" in exc_dup.value.message
+    assert len(ctx1.decisions) == 1
+    assert ctx1.model_dump() == ctx1_before_duplicate
+
+    different = await run_readings_and_decision(
+        ReadingsRequest(
+            project_context=ctx1,
+            requirement_id="REQ-02",
+            action="decide",
+            human_decision=HumanReadingDecision(
+                selected_option="SelectedA",
+                rationale="Use guest checkout for v1",
+                owner="Reviewer",
+            ),
+        ),
+        ScriptedFakeLLM(),
+    )
+    assert different.project_context.version == 3
+    assert len(different.project_context.decisions) == 2
+    assert different.project_context.decisions[-1].selected_option.startswith("Reading A")
+    assert different.project_context.decisions[-1].rationale == "Use guest checkout for v1"
+    assert [s.version for s in different.project_context.snapshots] == [2, 3]
+    assert len(different.project_context.snapshots[-1].decisions) == 2
+
+    different_rationale = await run_readings_and_decision(
+        ReadingsRequest(
+            project_context=different.project_context,
+            requirement_id="REQ-02",
+            action="decide",
+            human_decision=HumanReadingDecision(
+                selected_option="SelectedA",
+                rationale="Client approved guest checkout pricing",
+                owner="Reviewer",
+            ),
+        ),
+        ScriptedFakeLLM(),
+    )
+    assert different_rationale.project_context.version == 4
+    assert len(different_rationale.project_context.decisions) == 3
+    assert [s.version for s in different_rationale.project_context.snapshots] == [2, 3, 4]
+
+
+def test_duplicate_human_decision_api_returns_409() -> None:
+    ctx = _decision_submission_context()
+    payload = ReadingsRequest(
+        project_context=ctx,
+        requirement_id="REQ-02",
+        action="decide",
+        human_decision=HumanReadingDecision(
+            selected_option="Unsure",
+            rationale="Need clarification",
+            owner="Reviewer",
+        ),
+    ).model_dump()
+    app = create_app()
+    app.dependency_overrides[get_llm_client] = lambda: ScriptedFakeLLM()
+    client = TestClient(app)
+
+    first = client.post("/api/v1/readings", json=payload)
+    assert first.status_code == 200
+    second_payload = {**payload, "project_context": first.json()["project_context"]}
+    second = client.post("/api/v1/readings", json=second_payload)
+    assert second.status_code == 409
+    error = second.json()["error"]
+    assert error["code"] == "DUPLICATE_DECISION"
+    assert "Duplicate decision submission prevented" in error["message"]
+
+
+class _StaleContextReadingsLLM:
+    async def generate_two_readings(
+        self, requirement: RequirementNode, all_requirements: list[RequirementNode]
+    ) -> dict[str, Any]:
+        return {
+            "reading_a": {
+                "interpretation_title": "Standard Checkout",
+                "summary": "Guest checkout that fits the original 30-day delivery deadline.",
+                "implied_functionality": ["Guest checkout"],
+                "scope_inclusions": ["Guest checkout"],
+                "scope_exclusions": ["Customer accounts"],
+                "dependencies": [],
+                "assumptions": ["Delivery deadline remains 30 days"],
+                "scores": {
+                    "requirement_alignment": 8.0,
+                    "technical_feasibility": 9.0,
+                    "user_experience": 8.0,
+                    "dependency_impact": 8.0,
+                    "scalability": 7.0,
+                },
+                "trade_off_explanation": "Lean guest checkout fits the 30-day delivery.",
+                "risks": ["No order history"],
+                "benefits": ["Fast delivery"],
+            },
+            "reading_b": {
+                "interpretation_title": "Account Checkout",
+                "summary": "Account checkout with order history, still assuming 30-day delivery.",
+                "implied_functionality": ["Customer accounts", "Order history"],
+                "scope_inclusions": ["Customer accounts"],
+                "scope_exclusions": ["Guest checkout"],
+                "dependencies": [],
+                "assumptions": ["30-day delivery window"],
+                "scores": {
+                    "requirement_alignment": 7.0,
+                    "technical_feasibility": 7.0,
+                    "user_experience": 8.0,
+                    "dependency_impact": 6.0,
+                    "scalability": 8.0,
+                },
+                "trade_off_explanation": "More scope and more tables.",
+                "risks": ["Larger database"],
+                "benefits": ["Order history"],
+            },
+            "advisory_recommendation": "Reading A",
+            "advisory_rationale": "Lean guest checkout is sufficient.",
+        }
+
+
+@pytest.mark.asyncio
+async def test_approved_reading_a_context_is_preserved_when_deadline_changes() -> None:
+    req02 = RequirementNode(
+        requirement_id="REQ-02",
+        title="Simple checkout process",
+        description="Checkout process described as simple",
+        source_quote="simple checkout process",
+        quote_verified=True,
+        state="Unclear",
+        approval_status="Pending",
+        version=1,
+    )
+    req11 = RequirementNode(
+        requirement_id="REQ-11",
+        title="Delivery deadline",
+        description="Delivery within 30 days",
+        source_quote="delivery within 30 days",
+        quote_verified=True,
+        category="deadline",
+        state="Confirmed",
+        approval_status="Pending",
+        version=1,
+    )
+    ctx = SharedProjectContext(
+        project_id="p-stale-reading",
+        name="Stale Reading Context Project",
+        version=1,
+        requirements=[req02, req11],
+    )
+
+    generated = await run_readings_and_decision(
+        ReadingsRequest(project_context=ctx, requirement_id="REQ-02", action="generate"),
+        _StaleContextReadingsLLM(),
+    )
+    ctx_generated = generated.project_context
+    interpretation = generated.interpretation
+    assert interpretation.source_context_version == 1
+    assert interpretation.source_requirement_versions == {"REQ-02": 1, "REQ-11": 1}
+    assert "30-day" in interpretation.reading_a.summary
+    original_reading_a = interpretation.reading_a.model_dump()
+
+    decided = await run_readings_and_decision(
+        ReadingsRequest(
+            project_context=ctx_generated,
+            requirement_id="REQ-02",
+            action="decide",
+            human_decision=HumanReadingDecision(
+                selected_option="SelectedA",
+                rationale="Use guest checkout under the 30-day plan",
+                owner="Reviewer",
+            ),
+        ),
+        _StaleContextReadingsLLM(),
+    )
+    ctx_decided = decided.project_context
+    original_decision = ctx_decided.decisions[-1]
+    interp_approved = next(
+        i for i in ctx_decided.interpretations if i.requirement_id == "REQ-02"
+    )
+    assert ctx_decided.version == 2
+    assert interp_approved.review_status == "SelectedA"
+    assert interp_approved.source_context_version == 1
+    assert interp_approved.decision_context_version == 2
+    assert interp_approved.reading_a.model_dump() == original_reading_a
+    assert original_decision.context_version == 2
+    assert original_decision.rationale == "Use guest checkout under the 30-day plan"
+    assert original_decision.owner == "Reviewer"
+
+    req11_current = next(r for r in ctx_decided.requirements if r.requirement_id == "REQ-11")
+    req11_proposed = req11_current.model_copy(
+        update={
+            "description": "Delivery within 15 days",
+            "source_quote": "delivery within 15 days",
+            "state": "Confirmed",
+            "approval_status": "Pending",
+        }
+    )
+    proposed_requirements = [
+        req11_proposed if r.requirement_id == "REQ-11" else r.model_copy(deep=True)
+        for r in ctx_decided.requirements
+    ]
+    pending_diff = ScopeDiffProposal(
+        diff_id="DIFF-03",
+        base_version=2,
+        proposed_version=3,
+        source_input_id="IN-02",
+        workflow_stage="DiffGenerated",
+        lines=[
+            ScopeDiffLine(
+                requirement_id="REQ-11",
+                title="Delivery deadline",
+                change_type="modified",
+                previous_text="Delivery within 30 days",
+                proposed_text="Delivery within 15 days",
+                previous_state="Confirmed",
+                proposed_state="Confirmed",
+                source_quote="delivery within 15 days",
+                quote_verified=True,
+            )
+        ],
+        summary={"added": 0, "modified": 1, "removed": 0, "conflicting": 0, "unchanged": 0},
+        proposed_requirements=proposed_requirements,
+    )
+    merged = run_m5_diff_gate(
+        DiffRequest(
+            project_context=ctx_decided.model_copy(update={"pending_diff": pending_diff}),
+            action="apply_gate",
+            gate_decision=GateDecisionInput(
+                action="ApproveMerge",
+                conflict_resolutions=[],
+                approved_req_ids=["REQ-11"],
+                rejected_req_ids=[],
+                reviewer="Reviewer",
+                note="Tighten delivery deadline to 15 days",
+            ),
+        )
+    )
+    final_ctx = merged.project_context
+    assert final_ctx.version == 3
+    req11_final = next(r for r in final_ctx.requirements if r.requirement_id == "REQ-11")
+    assert req11_final.description == "Delivery within 15 days"
+    assert req11_final.version == 2
+
+    interp_final = next(i for i in final_ctx.interpretations if i.requirement_id == "REQ-02")
+    assert interp_final.reading_a.summary == (
+        "Guest checkout that fits the original 30-day delivery deadline."
+    )
+    assert interp_final.reading_a.model_dump() == original_reading_a
+    assert interp_final.source_context_version == 1
+    assert interp_final.decision_context_version == 2
+    assert interp_final.decision_context_version != final_ctx.version
+    assert interp_final.source_requirement_versions["REQ-11"] == 1
+    assert req11_final.version == 2
+
+    decision_after = next(
+        d for d in final_ctx.decisions if d.decision_id == original_decision.decision_id
+    )
+    assert decision_after.model_dump() == original_decision.model_dump()
+    assert decision_after.rationale == "Use guest checkout under the 30-day plan"
+    assert decision_after.owner == "Reviewer"
+
+    snap2 = next(s for s in final_ctx.snapshots if s.version == 2)
+    snap_interp = next(i for i in snap2.interpretations if i.requirement_id == "REQ-02")
+    assert snap_interp.reading_a.model_dump() == original_reading_a
+    snap_decision = next(
+        d for d in snap2.decisions if d.decision_id == original_decision.decision_id
+    )
+    assert snap_decision.model_dump() == original_decision.model_dump()
+
+    replay2 = generate_approved_brief(
+        BriefRequest(project_context=final_ctx, snapshot_version=2)
+    )
+    assert replay2.replay_version == 2
+    replay_interp = next(
+        i for i in replay2.brief.approved_interpretations if i.requirement_id == "REQ-02"
+    )
+    assert replay_interp.reading_a.model_dump() == original_reading_a
+    replay_decision = next(
+        d
+        for d in replay2.brief.decisions_and_rationale
+        if d.decision_id == original_decision.decision_id
+    )
+    assert replay_decision.model_dump() == original_decision.model_dump()
+
+    current_brief = generate_approved_brief(BriefRequest(project_context=final_ctx))
+    current_approved_interp = next(
+        i for i in current_brief.brief.approved_interpretations if i.requirement_id == "REQ-02"
+    )
+    assert current_approved_interp.reading_a.summary == (
+        "Guest checkout that fits the original 30-day delivery deadline."
+    )
+    warning = next(
+        w
+        for w in current_brief.brief.interpretation_context_warnings
+        if w["requirement_id"] == "REQ-02"
+    )
+    assert "earlier project context" in warning["message"]
+    assert "15 days" in warning["message"]
+    assert any(
+        d["requirement_id"] == "REQ-11" and "15 days" in d["description"]
+        for d in warning["current_deadlines"]
+    )
+
+
+def test_v16_legacy_approved_reading_at_current_version_warns_about_30_vs_15_day_context() -> None:
+    legacy_interp = InterpretationRecord(
+        interpretation_id="INT-01",
+        requirement_id="REQ-02",
+        source_statement="simple checkout process",
+        reading_a=ReadingOption(
+            label="A",
+            interpretation_title="Minimalist Standard UI Theme",
+            summary=(
+                "Minimalist standard UI theme focusing on rapid delivery within the "
+                "30-day timeline."
+            ),
+            implied_functionality=["Clean product grid", "Simple checkout"],
+            scope_inclusions=["Minimal frontend"],
+        ),
+        reading_b=ReadingOption(
+            label="B",
+            interpretation_title="Rich Account-Based UI",
+            summary="Full account dashboard with richer UI.",
+        ),
+        scope_strip=ScopeStrip(
+            reading_a_screens=2,
+            reading_a_tables=0,
+            reading_a_dependencies=1,
+            reading_b_screens=7,
+            reading_b_tables=4,
+            reading_b_dependencies=3,
+            downstream_affected_ids=[],
+            blocking_impact_b=0.2,
+            scope_divergence_d=0.7,
+            priority_score_p=0.4,
+        ),
+        review_status="SelectedA",
+        selected_at="2026-12-31T10:00:00+00:00",
+        source_context_version=None,
+        source_requirement_versions={},
+        decision_context_version=16,
+    )
+    req02 = RequirementNode(
+        requirement_id="REQ-02",
+        title="Simple checkout process",
+        description="Minimalist Standard UI Theme approved for checkout.",
+        category="functional",
+        source_quote="simple checkout process",
+        quote_verified=True,
+        state="Confirmed",
+        approval_status="Approved",
+        version=3,
+        history=[
+            RequirementRevision(
+                version=3,
+                title="Simple checkout process",
+                description="Minimalist Standard UI Theme approved for checkout.",
+                state="Confirmed",
+                approval_status="Approved",
+                source_quote="simple checkout process",
+                quote_verified=True,
+                changed_at="2026-12-31T10:00:00+00:00",
+                change_reason="Human decision (Reading A: Minimalist Standard UI Theme)",
+            )
+        ],
+    )
+    req11 = RequirementNode(
+        requirement_id="REQ-11",
+        title="Delivery deadline",
+        description="Delivery within 15 days",
+        category="deadline",
+        source_quote="delivery within 15 days",
+        quote_verified=True,
+        state="Confirmed",
+        approval_status="Approved",
+        version=2,
+        history=[
+            RequirementRevision(
+                version=1,
+                title="Delivery deadline",
+                description="Delivery within 30 days",
+                state="Confirmed",
+                approval_status="Approved",
+                source_quote="delivery within 30 days",
+                quote_verified=True,
+                changed_at="2026-12-30T10:00:00+00:00",
+                change_reason="Initial approved deadline",
+            ),
+            RequirementRevision(
+                version=2,
+                title="Delivery deadline",
+                description="Delivery within 15 days",
+                state="Confirmed",
+                approval_status="Approved",
+                source_quote="delivery within 15 days",
+                quote_verified=True,
+                changed_at="2026-12-31T09:00:00+00:00",
+                change_reason="Conflict resolution changed deadline to 15 days",
+            ),
+        ],
+    )
+    ctx = SharedProjectContext(
+        project_id="p-v16-context-warning",
+        name="V16 Online Grocery Store",
+        version=16,
+        requirements=[req02, req11],
+        interpretations=[legacy_interp],
+        decisions=[
+            DecisionRecord(
+                decision_id="DEC-001",
+                requirement_id="REQ-02",
+                interpretation_id="INT-01",
+                alternatives=["Reading A", "Reading B"],
+                selected_option="Reading A (Minimalist Standard UI Theme)",
+                rationale="Approve minimalist UI",
+                owner="Reviewer",
+                timestamp="2026-12-31T10:00:00+00:00",
+                context_version=16,
+            )
+        ],
+    )
+
+    response = generate_approved_brief(BriefRequest(project_context=ctx))
+    warning = next(
+        w
+        for w in response.brief.interpretation_context_warnings
+        if w["requirement_id"] == "REQ-02"
+    )
+    assert "earlier project context" in warning["message"]
+    assert "30-day" in warning["message"]
+    assert "15 days" in warning["message"]
+    assert "earlier_deadline_mentions" in warning
+    assert warning["earlier_deadline_mentions"] == ["30-day"]
+    assert any(
+        d["requirement_id"] == "REQ-11" and "15 days" in d["description"]
+        for d in warning["current_deadlines"]
+    )
+    approved = next(
+        i
+        for i in response.brief.approved_interpretations
+        if i.requirement_id == "REQ-02"
+    )
+    assert approved.reading_a.interpretation_title == "Minimalist Standard UI Theme"
+    assert "30-day timeline" in approved.reading_a.summary
+    assert approved.source_statement == "simple checkout process"
+    assert approved.decision_context_version == 16
+
+    client = TestClient(create_app())
+    api_response = client.post(
+        "/api/v1/brief",
+        json={"project_context": ctx.model_dump(mode="json")},
+    )
+    assert api_response.status_code == 200
+    api_brief = api_response.json()["brief"]
+    api_warning = next(
+        w
+        for w in api_brief["interpretation_context_warnings"]
+        if w["requirement_id"] == "REQ-02"
+    )
+    assert "earlier project context" in api_warning["message"]
+    assert "30-day" in api_warning["message"]
+    assert "15 days" in api_warning["message"]
+    assert api_warning["earlier_deadline_mentions"] == ["30-day"]
+    assert any(
+        d["requirement_id"] == "REQ-11" and "15 days" in d["description"]
+        for d in api_warning["current_deadlines"]
+    )
