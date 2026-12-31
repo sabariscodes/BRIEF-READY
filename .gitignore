@@ -16,3 +16,6 @@ Thumbs.db
 
 # Presentations
 *.pptx
+
+# Command Code tooling
+.commandcode/

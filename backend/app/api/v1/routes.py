@@ -55,7 +55,7 @@ async def analyze_requirements(
         raise BriefReadyError(
             code="INPUT_TOO_LARGE",
             message=f"Input exceeds max length of {settings.max_input_chars} characters.",
-            status_code=422,
+            status_code=413,
         )
     return await run_m1_classification(payload, llm)
 
@@ -83,7 +83,7 @@ async def reconcile_client_reply(
         raise BriefReadyError(
             code="INPUT_TOO_LARGE",
             message=f"Reply text exceeds max length of {settings.max_input_chars} characters.",
-            status_code=422,
+            status_code=413,
         )
     return await run_m4_reconcile(payload, llm)
 

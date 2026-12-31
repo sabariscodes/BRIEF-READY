@@ -70,7 +70,12 @@ async def run_m4_reconcile(
         cat_raw = str(ch.get("category") or "functional").strip().lower()
         cat: RequirementCategory = cat_raw if cat_raw in _VALID_CATEGORIES else "functional"  # type: ignore[assignment]
         source_quote = str(ch.get("source_quote") or "").strip()
-        deps = [str(d).strip() for d in (ch.get("depends_on") or []) if str(d).strip()]
+        raw_deps = ch.get("depends_on")
+        deps = (
+            [str(d).strip() for d in raw_deps if str(d).strip()]
+            if isinstance(raw_deps, list)
+            else []
+        )
         conflict_expl = str(
             ch.get("conflict_explanation")
             or "Client reply conflicts with or modifies an earlier confirmed decision."
@@ -152,6 +157,12 @@ async def run_m4_reconcile(
 
         if is_protected:
             conflict_id = f"CONF-{len(ctx.conflicts) + len(new_conflicts) + 1:02d}"
+            previous_state = existing_node.state
+            if previous_state == "Conflict":
+                previous_state = next(
+                    (rev.state for rev in reversed(existing_node.history) if rev.state != "Conflict"),
+                    previous_state,
+                )
             # Lock classification state to Conflict while preserving approved description, version, and approval_status!
             current_reqs[idx] = existing_node.model_copy(
                 update={"state": "Conflict"}
@@ -172,6 +183,7 @@ async def run_m4_reconcile(
                 conflict_explanation=conflict_expl,
                 downstream_impact=downstream,
                 current_version=existing_node.version,
+                previous_state=previous_state,
                 proposed_resolution=proposed_res,
                 status="Open",
             )

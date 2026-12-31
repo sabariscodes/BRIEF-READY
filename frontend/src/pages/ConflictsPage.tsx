@@ -210,6 +210,15 @@ export const ConflictsPage: React.FC = () => {
                     >
                       Merge Custom Resolution
                     </button>
+                    <button
+                      type="button"
+                      disabled={loadingId === card.conflict_id}
+                      onClick={() => resolveConflict(card.conflict_id, 'RequestClarification')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-xs font-semibold hover:bg-amber-100 disabled:opacity-60"
+                    >
+                      {loadingId === card.conflict_id && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      Request Clarification
+                    </button>
                   </div>
                 </div>
               )}

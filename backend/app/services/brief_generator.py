@@ -41,8 +41,24 @@ def generate_approved_brief(req: BriefRequest) -> BriefResponse:
         view_ctx = ctx
 
     # STRICT GUARDRAIL: Only human-approved items enter confirmed brief sections.
-    approved = [r for r in view_ctx.requirements if r.approval_status == "Approved"]
-    unapproved = [r for r in view_ctx.requirements if r.approval_status != "Approved"]
+    # Requirements held by an Open Conflict Card (or still classified as Conflict) are
+    # never confirmed scope, even if a previous version was human-approved.
+    open_conflict_ids: set[str] = set()
+    for conflict in view_ctx.conflicts:
+        if conflict.status == "Open":
+            open_conflict_ids.update(conflict.affected_requirement_ids)
+
+    approved = [
+        r
+        for r in view_ctx.requirements
+        if r.approval_status == "Approved"
+        and r.state != "Conflict"
+        and r.requirement_id not in open_conflict_ids
+    ]
+    approved_ids = {r.requirement_id for r in approved}
+    unapproved = [
+        r for r in view_ctx.requirements if r.requirement_id not in approved_ids
+    ]
 
     functional = [r for r in approved if r.category == "functional"]
     non_functional = [r for r in approved if r.category == "non_functional"]
@@ -50,7 +66,6 @@ def generate_approved_brief(req: BriefRequest) -> BriefResponse:
     constraints = [r for r in approved if r.category == "constraint"]
     deadlines_delivs = [r for r in approved if r.category in ("deadline", "deliverable")]
 
-    approved_ids = {r.requirement_id for r in approved}
     approved_interps = [
         i
         for i in view_ctx.interpretations

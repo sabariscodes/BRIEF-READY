@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -11,7 +11,7 @@ import {
 import { extractApiError, runDiffGate } from '../api/client';
 import { useProjectStore } from '../context/ProjectContext';
 import { EmptyProjectBanner, ErrorAlert } from '../components/StatusBadges';
-import type { DiffKind, GateAction } from '../types/briefready';
+import type { DiffKind, GateAction, ScopeDiffProposal } from '../types/briefready';
 
 const PR_STAGES = [
   '1. Propose',
@@ -24,6 +24,15 @@ const PR_STAGES = [
   '8. Merge',
 ];
 
+const SELECTABLE_DIFF_TYPES: ReadonlyArray<DiffKind> = ['added', 'modified', 'removed'];
+
+function getSelectableDiffIds(proposal: ScopeDiffProposal | null): string[] {
+  if (!proposal) return [];
+  return proposal.lines
+    .filter((line) => SELECTABLE_DIFF_TYPES.includes(line.change_type))
+    .map((line) => line.requirement_id);
+}
+
 export const ScopeDiffPage: React.FC = () => {
   const { activeProject, upsertProject, loadSeedDemo } = useProjectStore();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -33,11 +42,18 @@ export const ScopeDiffPage: React.FC = () => {
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const diff = activeProject?.pending_diff ?? null;
+
+  useEffect(() => {
+    setSelectedIds(getSelectableDiffIds(diff));
+  }, [diff?.diff_id, diff?.workflow_stage]);
+
   if (!activeProject) {
     return <EmptyProjectBanner onLoadDemo={loadSeedDemo} />;
   }
 
-  const diff = activeProject.pending_diff;
+  const selectableIds = getSelectableDiffIds(diff);
+  const activeSelectedIds = selectedIds.filter((id) => selectableIds.includes(id));
 
   const handleComputeDiff = async () => {
     setError(null);
@@ -49,11 +65,13 @@ export const ScopeDiffPage: React.FC = () => {
         action: 'compute',
       });
       upsertProject(res.project_context);
-      const pending = res.scope_diff.lines
-        .filter((l) => l.change_type !== 'unchanged')
-        .map((l) => l.requirement_id);
-      setSelectedIds(pending);
-      setNotice(`Computed Scope Diff ${res.scope_diff.diff_id}.`);
+      const selectable = getSelectableDiffIds(res.scope_diff);
+      setSelectedIds(selectable);
+      setNotice(
+        selectable.length > 0
+          ? `Computed Scope Diff ${res.scope_diff.diff_id} (${selectable.length} staged change(s) selected).`
+          : `Computed Scope Diff ${res.scope_diff.diff_id}. No staged additions, modifications, or removals to approve.`
+      );
     } catch (err) {
       setError(extractApiError(err));
     } finally {
@@ -64,6 +82,13 @@ export const ScopeDiffPage: React.FC = () => {
   const handleGate = async (action: GateAction) => {
     setError(null);
     setNotice(null);
+    if (action === 'ApproveMerge' && activeSelectedIds.length === 0) {
+      setError({
+        code: 'EMPTY_MERGE_SELECTION',
+        message: 'No staged changes are selected. Select at least one change before approving a merge.',
+      });
+      return;
+    }
     setLoading(true);
     try {
       const res = await runDiffGate({
@@ -72,17 +97,20 @@ export const ScopeDiffPage: React.FC = () => {
         gate_decision: {
           action,
           conflict_resolutions: [],
-          approved_req_ids: selectedIds,
+          approved_req_ids: activeSelectedIds,
           rejected_req_ids: [],
           reviewer: reviewer || 'Developer',
           note,
         },
       });
       upsertProject(res.project_context);
+      const remainingSuffix = res.project_context.pending_diff
+        ? ' Unselected staged changes remain pending review.'
+        : '';
       setNotice(
         res.snapshot_created
-          ? `Merged into v${res.snapshot_created.version} and saved Decision Replay snapshot.`
-          : `Gate action '${action}' applied cleanly.`
+          ? `Merged into v${res.snapshot_created.version} and saved Decision Replay snapshot.${remainingSuffix}`
+          : `Gate action '${action}' applied cleanly.${remainingSuffix}`
       );
     } catch (err) {
       setError(extractApiError(err));
@@ -92,9 +120,10 @@ export const ScopeDiffPage: React.FC = () => {
   };
 
   const toggleId = (id: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+    setSelectedIds((prev) => {
+      const cleaned = prev.filter((x) => selectableIds.includes(x));
+      return cleaned.includes(id) ? cleaned.filter((x) => x !== id) : [...cleaned, id];
+    });
   };
 
   const kindBadge = (kind: DiffKind) => {
@@ -205,6 +234,22 @@ export const ScopeDiffPage: React.FC = () => {
             </span>
           </div>
 
+          {selectableIds.length === 0 ? (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-sm text-slate-700">
+              This diff contains no staged additions, modifications, or removals to approve.
+            </div>
+          ) : activeSelectedIds.length === 0 ? (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900">
+              No changes selected — nothing will be merged. Select at least one staged change before
+              clicking Approve Merge.
+            </div>
+          ) : (
+            <div className="text-xs font-medium text-slate-600">
+              {activeSelectedIds.length} of {selectableIds.length} staged change(s) selected for
+              approval.
+            </div>
+          )}
+
           <div className="space-y-2.5">
             {diff.lines.map((line) => (
               <div
@@ -213,10 +258,10 @@ export const ScopeDiffPage: React.FC = () => {
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
-                    {line.change_type !== 'unchanged' && (
+                    {SELECTABLE_DIFF_TYPES.includes(line.change_type) && (
                       <input
                         type="checkbox"
-                        checked={selectedIds.includes(line.requirement_id)}
+                        checked={activeSelectedIds.includes(line.requirement_id)}
                         onChange={() => toggleId(line.requirement_id)}
                         aria-label={`Select ${line.requirement_id}`}
                       />
@@ -293,7 +338,12 @@ export const ScopeDiffPage: React.FC = () => {
             <div className="flex flex-wrap gap-3">
               <button
                 type="button"
-                disabled={loading}
+                disabled={loading || activeSelectedIds.length === 0}
+                title={
+                  activeSelectedIds.length === 0
+                    ? 'Select at least one staged change before approving a merge'
+                    : undefined
+                }
                 onClick={() => handleGate('ApproveMerge')}
                 className="px-4 py-2.5 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 disabled:opacity-60"
               >

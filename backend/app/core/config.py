@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     rate_limit_window_seconds: int = Field(default=60, ge=1)
     log_level: str = Field(default="INFO")
     max_input_chars: int = Field(default=30000, ge=500)
+    max_request_body_bytes: int = Field(
+        default=1_000_000,
+        ge=1,
+        description="Maximum accepted HTTP request body size in bytes.",
+    )
 
     @property
     def cors_origins_list(self) -> list[str]:
