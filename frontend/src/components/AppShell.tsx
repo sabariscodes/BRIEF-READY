@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import {
   Activity,
@@ -8,8 +8,10 @@ import {
   GitPullRequest,
   History,
   LayoutDashboard,
+  Menu,
   Settings,
   Split,
+  X,
 } from 'lucide-react';
 import { useProjectStore } from '../context/ProjectContext';
 
@@ -31,8 +33,15 @@ interface NavGroupItem {
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { pathname } = useLocation();
   const { projects, activeProject, setActiveProjectId, health } = useProjectStore();
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const openConflicts =
     activeProject?.conflicts.filter((c) => c.status === 'Open').length ?? 0;
+  const aiConfigured = Boolean(health?.llm_configured ?? health?.gemini_configured);
+  const aiProviderText = aiConfigured
+    ? health?.llm_provider === 'groq'
+      ? 'Groq'
+      : 'Gemini'
+    : 'Not Set';
 
   // 6 workflow-aligned tabs matching the Round 1 proposal (Slides 8, 11, 12).
   // Sub-routes stay live via contextual sub-tabs so links and bookmarks keep working.
@@ -97,30 +106,56 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
+      {mobileNavOpen && (
+        <div
+          role="presentation"
+          onClick={() => setMobileNavOpen(false)}
+          className="fixed inset-0 z-30 bg-slate-900/50 md:hidden"
+          aria-hidden="true"
+        />
+      )}
+
       {/* Dark Navy / Slate Sidebar */}
-      <aside className="w-64 bg-slate-900 text-slate-100 flex flex-col shrink-0 border-r border-slate-800">
-        <div className="px-5 py-4 border-b border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center font-bold text-white">
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col border-r border-slate-800 bg-slate-900 text-slate-100 transition-transform duration-200 ease-out md:sticky md:top-0 md:bottom-auto md:h-screen md:translate-x-0 ${
+          mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-5 py-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-sm font-bold tracking-tight text-white shadow-sm ring-1 ring-inset ring-blue-400/40">
               BR
             </div>
-            <div>
-              <div className="font-bold text-base tracking-tight text-white">BriefReady</div>
-              <div className="text-[11px] text-teal-400 font-medium">Requirement Intelligence</div>
+            <div className="min-w-0">
+              <div className="truncate text-base font-bold tracking-tight text-white">BriefReady</div>
+              <div className="truncate text-[11px] font-medium text-teal-400">
+                Requirement Intelligence
+              </div>
             </div>
           </div>
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(false)}
+            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-800 hover:text-white md:hidden"
+            aria-label="Close navigation"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
         {/* Active Project Selector */}
-        <div className="px-4 py-3 border-b border-slate-800 space-y-2">
-          <label htmlFor="active-project-select" className="block text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+        <div className="space-y-2 border-b border-slate-800 px-4 py-3">
+          <label
+            htmlFor="active-project-select"
+            className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400"
+          >
             Active Project
           </label>
           <select
             id="active-project-select"
             value={activeProject?.project_id || ''}
             onChange={(e) => setActiveProjectId(e.target.value)}
-            className="w-full rounded-md bg-slate-800 border border-slate-700 text-xs text-slate-100 px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="w-full rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-2 text-xs text-slate-100 transition-colors focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
             {projects.length === 0 && <option value="">No projects yet</option>}
             {projects.map((p) => (
@@ -131,8 +166,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </select>
         </div>
 
-        {/* Primary 6-Step Navigation */}
-        <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto" aria-label="Primary Navigation">
+        {/* Primary 6-Tab Navigation */}
+        <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 py-3" aria-label="Primary Navigation">
           {navItems.map((item) => {
             const isGroupActive = item.paths.includes(pathname);
             return (
@@ -140,18 +175,37 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 key={item.to}
                 to={item.to}
                 end={item.to === '/'}
-                className={`flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+                onClick={() => setMobileNavOpen(false)}
+                className={`group relative flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
                   isGroupActive
-                    ? 'bg-blue-700 text-white'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
                 }`}
               >
-                <span className="flex items-center gap-2.5">
-                  {item.icon}
-                  <span>{item.label}</span>
+                {isGroupActive && (
+                  <span
+                    className="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-blue-500"
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <span
+                    className={`flex h-4 w-4 shrink-0 items-center justify-center ${
+                      isGroupActive ? 'text-blue-300' : 'text-slate-400 group-hover:text-slate-200'
+                    }`}
+                  >
+                    {item.icon}
+                  </span>
+                  <span
+                    className={`truncate ${
+                      isGroupActive ? 'text-white' : 'text-slate-300 group-hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </span>
                 </span>
                 {item.badge !== undefined && (
-                  <span className="px-1.5 py-0.5 text-[11px] font-bold rounded-full bg-red-600 text-white">
+                  <span className="shrink-0 rounded-full bg-red-600 px-1.5 py-0.5 text-[11px] font-bold leading-none text-white">
                     {item.badge}
                   </span>
                 )}
@@ -160,87 +214,106 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           })}
         </nav>
 
-        {/* Backend, AI Readiness & Settings Shortcut */}
-        <div className="px-4 py-3 border-t border-slate-800 text-xs space-y-1.5 bg-slate-950/40">
-          <div className="flex items-center justify-between pb-1 border-b border-slate-800/80 mb-1.5">
-            <span className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+        {/* Server, AI Readiness & Settings Shortcut */}
+        <div className="space-y-2 border-t border-slate-800 bg-slate-950/50 px-4 py-3 text-xs">
+          <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
               Environment
             </span>
             <NavLink
               to="/settings"
               aria-label="Project Settings"
               title="Project Settings"
+              onClick={() => setMobileNavOpen(false)}
               className={({ isActive }) =>
-                `inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                `inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
                   isActive
                     ? 'bg-blue-700 text-white'
                     : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                 }`
               }
             >
-              <Settings className="w-3.5 h-3.5" />
+              <Settings className="h-3.5 w-3.5" />
               <span>Settings</span>
             </NavLink>
           </div>
-          <div className="flex items-center justify-between">
-            <span className="text-slate-400 flex items-center gap-1.5">
-              <Activity className="w-3.5 h-3.5" />
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2 text-slate-400">
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${health ? 'bg-emerald-400' : 'bg-amber-400'}`}
+                aria-hidden="true"
+              />
+              <Activity className="h-3.5 w-3.5" />
               Server
             </span>
-            <span className={health ? 'text-teal-400 font-semibold' : 'text-amber-400 font-semibold'}>
+            <span
+              className={
+                health ? 'font-semibold text-emerald-400' : 'font-semibold text-amber-400'
+              }
+            >
               {health ? 'Online' : 'Offline'}
             </span>
           </div>
-          <div className="flex items-center justify-between">
-            <span className="text-slate-400 flex items-center gap-1.5">
-              <GitCompare className="w-3.5 h-3.5" />
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2 text-slate-400">
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  aiConfigured ? 'bg-emerald-400' : 'bg-amber-400'
+                }`}
+                aria-hidden="true"
+              />
+              <GitCompare className="h-3.5 w-3.5" />
               AI Provider
             </span>
             <span
               className={
-                (health?.llm_configured ?? health?.gemini_configured)
-                  ? 'text-emerald-400 font-semibold'
-                  : 'text-amber-400 font-semibold'
+                aiConfigured
+                  ? 'font-semibold text-emerald-400'
+                  : 'font-semibold text-amber-400'
               }
             >
-              {(health?.llm_configured ?? health?.gemini_configured)
-                ? health?.llm_provider === 'groq'
-                  ? 'Groq'
-                  : 'Gemini'
-                : 'Not Set'}
+              {aiProviderText}
             </span>
           </div>
         </div>
       </aside>
 
       {/* Main Content Workspace */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-14 bg-white border-b border-slate-200 px-6 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="text-sm font-semibold text-slate-900 truncate">
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-4 py-2 sm:px-6">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 sm:gap-x-3">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              className="-ml-1 rounded-lg p-1.5 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 md:hidden"
+              aria-label="Open navigation"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <span className="truncate text-sm font-semibold text-slate-900">
               {activeProject ? activeProject.name : 'BriefReady Workspace'}
             </span>
             {activeProject && (
-              <span className="px-2 py-0.5 text-xs font-mono font-semibold rounded bg-slate-100 text-slate-700 border border-slate-200">
+              <span className="shrink-0 rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs font-semibold text-slate-700">
                 v{activeProject.version}
               </span>
             )}
             {activeProject?.is_demo && (
-              <span className="px-2 py-0.5 text-xs font-semibold rounded bg-amber-50 text-amber-800 border border-amber-200">
+              <span className="whitespace-nowrap rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 sm:text-xs">
                 SEED DEMO DATA (NOT LIVE AI)
               </span>
             )}
           </div>
-          <div className="hidden md:flex items-center gap-2 text-xs text-slate-600 font-medium bg-slate-100 px-3 py-1.5 rounded-md border border-slate-200">
-            <span className="text-blue-700 font-semibold">AI Proposes</span>
+          <div className="hidden items-center gap-2 rounded-md border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-600 md:flex">
+            <span className="font-semibold text-blue-700">AI Proposes</span>
             <span>•</span>
-            <span className="text-teal-700 font-semibold">Code Validates</span>
+            <span className="font-semibold text-teal-700">Code Validates</span>
             <span>•</span>
-            <span className="text-slate-900 font-semibold">Humans Approve</span>
+            <span className="font-semibold text-slate-900">Humans Approve</span>
           </div>
         </header>
 
-        <main className="flex-1 p-6 max-w-7xl w-full mx-auto space-y-6">
+        <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 p-4 sm:p-6">
           {activeGroup?.subTabs && (
             <nav
               aria-label={`${activeGroup.label} Views`}
@@ -251,16 +324,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   key={tab.to}
                   to={tab.to}
                   className={({ isActive }) =>
-                    `inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+                    `inline-flex items-center gap-1.5 border-b-2 -mb-px px-4 py-2 text-sm font-medium transition-colors ${
                       isActive
                         ? 'border-blue-700 text-blue-700'
-                        : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
+                        : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900'
                     }`
                   }
                 >
                   <span>{tab.label}</span>
                   {tab.badge !== undefined && (
-                    <span className="px-1.5 py-0.5 text-[11px] font-bold rounded-full bg-red-600 text-white">
+                    <span className="rounded-full bg-red-600 px-1.5 py-0.5 text-[11px] font-bold leading-none text-white">
                       {tab.badge}
                     </span>
                   )}
