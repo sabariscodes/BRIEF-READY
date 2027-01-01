@@ -1,7 +1,7 @@
 # BriefReady — Development Status (`DEVELOPMENT_STATUS.md`)
 
-**Last Updated:** 2026-12-31  
-**Current Phase:** Phases 1–8 Implemented & Verified
+**Last Updated:** 2027-01-01  
+**Current Phase:** Production Audit & Acceptance Hardening Complete (`audit/hardening-and-fixes`)
 
 ## Completed Features
 - [x] Phase 1: Repository audit (`PROJECT_AUDIT.md`), `ARCHITECTURE.md`, `API_CONTRACTS.md`, `IMPLEMENTATION_ROADMAP.md`
@@ -115,3 +115,8 @@
 - `git diff --check`: clean (exit 0) after final edits.
 - Browser verification was not performed; validation was via automated backend/frontend tests and production build only.
 - Environment note: `backend/.venv` and `frontend/node_modules` were absent and recreated from existing configuration (`pyproject.toml` declared dependencies / `npm ci` from `package-lock.json`) solely to run verification; no dependency manifests changed. `GEMINI_API_KEY` is still required for live LLM endpoints.
+
+## Final Production Audit & Hardening (2027-01-01)
+- **Production URL:** `https://briefready-six-sigma.vercel.app` (`briefready-six-lime.vercel.app` aliased, SSO-gated for unauthenticated requests).
+- **Hardening:** Added `LOW_READING_DIVERGENCE` guardrail and explicit heuristic disclaimer in `backend/app/services/m2_readings.py`; added `.github/workflows/ci.yml`; updated `README.md`; added `FINAL_PRODUCTION_AUDIT.md`.
+- **Verification:** Backend `pytest` **119 passed**, Frontend `vitest` **24 passed (9 files)**, `tsc -b && vite build` passed; live Groq (`openai/gpt-oss-120b`) M1–M5 endpoints verified (`200 OK`); `GEMINI_API_KEY` remains unset in Vercel (`gemini_configured: false`).

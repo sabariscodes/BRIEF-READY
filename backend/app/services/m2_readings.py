@@ -131,7 +131,8 @@ def evaluate_alternatives_deterministic(
         else top_alt.option_key
     )
     rat = advisory_rat or (
-        f"Advisory only (Priority P={interp.scope_strip.priority_score_p:.2f}, "
+        f"Advisory only — initial heuristic, not empirically validated "
+        f"(Priority P={interp.scope_strip.priority_score_p:.2f}, "
         f"B={interp.scope_strip.blocking_impact_b:.2f}, D={interp.scope_strip.scope_divergence_d:.2f}): "
         f"{top_alt.option_key} scores {top_alt.weighted_score}/10 under current weights; human decision required."
     )
@@ -171,6 +172,19 @@ async def generate_interpretation_for_requirement(
     opt_a, opt_b, strip = compute_priority_metrics(
         requirement.requirement_id, opt_a, opt_b, context.requirements
     )
+    if (
+        strip.scope_divergence_d == 0.0
+        and opt_a.interpretation_title.strip().casefold()
+        == opt_b.interpretation_title.strip().casefold()
+    ):
+        opt_b = opt_b.model_copy(
+            update={
+                "assumptions": [
+                    *opt_b.assumptions,
+                    "LOW_READING_DIVERGENCE: Reading A and Reading B appear nearly identical; clarify distinct scope alternatives with the client.",
+                ]
+            }
+        )
 
     existing = next((i for i in context.interpretations if i.requirement_id == requirement.requirement_id), None)
     interp_id = existing.interpretation_id if existing else f"INT-{len(context.interpretations) + 1:02d}"
