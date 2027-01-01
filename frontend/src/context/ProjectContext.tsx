@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AssumptionMeter,
   BQSBreakdown,
@@ -38,6 +38,8 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [bqs, setBqs] = useState<BQSBreakdown | null>(null);
   const [assumptionMeter, setAssumptionMeter] = useState<AssumptionMeter | null>(null);
+  const metricsSeqRef = useRef(0);
+  const activeIdRef = useRef<string | null>(null);
 
   const activeProject = useMemo(() => {
     if (projects.length === 0) return null;
@@ -49,6 +51,7 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [projects]);
 
   useEffect(() => {
+    activeIdRef.current = activeProject?.project_id ?? null;
     saveActiveProjectId(activeProject?.project_id ?? null);
   }, [activeProject?.project_id]);
 
@@ -62,8 +65,11 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const refreshMetrics = useCallback(async (ctx: SharedProjectContext) => {
+    const seq = ++metricsSeqRef.current;
     try {
       const res = await fetchApprovedBrief({ project_context: ctx });
+      if (seq !== metricsSeqRef.current) return;
+      if (activeIdRef.current !== null && activeIdRef.current !== ctx.project_id) return;
       setBqs(res.bqs);
       setAssumptionMeter(res.assumption_meter);
     } catch {

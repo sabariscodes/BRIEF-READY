@@ -1,0 +1,34 @@
+[
+  {
+    "id": "eval-ecommerce",
+    "domain": "E-Commerce",
+    "raw_text": "Build a modern e-commerce website where customers can browse products and place orders. It should support secure checkout, mobile access, and order tracking.",
+    "expected_vague_terms": ["modern", "secure"],
+    "expected_confirmed_min": 2,
+    "expected_unclear_min": 2
+  },
+  {
+    "id": "eval-healthcare",
+    "domain": "Healthcare Clinic Portal",
+    "raw_text": "Create a fast clinic appointment portal where patients book doctors online, get SMS reminders, and view prescriptions.",
+    "expected_vague_terms": ["fast"],
+    "expected_confirmed_min": 2,
+    "expected_unclear_min": 1
+  },
+  {
+    "id": "eval-fintech",
+    "domain": "Fintech Expense Tracker",
+    "raw_text": "Build a simple team expense tracker with receipt uploads, manager approval, and monthly CSV exports.",
+    "expected_vague_terms": ["simple"],
+    "expected_confirmed_min": 2,
+    "expected_unclear_min": 1
+  },
+  {
+    "id": "eval-edtech",
+    "domain": "EdTech Learning Platform",
+    "raw_text": "Develop an intuitive online learning platform for video courses, quizzes, student progress tracking, and completion certificates.",
+    "expected_vague_terms": ["intuitive"],
+    "expected_confirmed_min": 2,
+    "expected_unclear_min": 1
+  }
+]
