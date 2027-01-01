@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from app.core.exceptions import BriefReadyError, ValidationConflictError
 from app.models.schemas import (
     ActivityEntry,
@@ -18,69 +20,199 @@ from app.models.schemas import (
     utc_now_iso,
 )
 from app.services.graph_engine import get_downstream_dependents
-from app.services.metrics import build_snapshot, compute_assumption_meter, compute_bqs
+from app.services.metrics import (
+    build_snapshot,
+    compute_assumption_meter,
+    compute_bqs,
+    select_snapshot_for_version,
+)
+from app.services.requirement_integrity import append_verified_quote
+
+
+def _normalize_scope_text(value: str | None) -> str:
+    return re.sub(r"\s+", " ", (value or "").strip().casefold())
+
+
+def _meaningful_change_fields(
+    base: RequirementNode, current: RequirementNode
+) -> list[str]:
+    if base.state == "Missing" and not (
+        current.quote_verified and current.source_quote.strip()
+    ):
+        return []
+    fields: list[str] = []
+    if _normalize_scope_text(base.title) != _normalize_scope_text(current.title):
+        fields.append("title")
+    if _normalize_scope_text(base.description) != _normalize_scope_text(current.description):
+        fields.append("description")
+    if base.category != current.category:
+        fields.append("category")
+    if base.state != current.state:
+        fields.append("state")
+    if base.approval_status != current.approval_status:
+        fields.append("approval status")
+    if _normalize_scope_text(base.source_quote) != _normalize_scope_text(current.source_quote):
+        fields.append("source quote")
+    if base.quote_verified != current.quote_verified:
+        fields.append("quote verification")
+    if base.depends_on != current.depends_on:
+        fields.append("dependencies")
+    return fields
+
+
+def _select_base_requirements(context: SharedProjectContext) -> list[RequirementNode]:
+    current_snapshot = select_snapshot_for_version(context, context.version)
+    if current_snapshot is not None:
+        return current_snapshot.requirements
+    for snapshot in reversed(context.snapshots):
+        if snapshot.version < context.version:
+            return snapshot.requirements
+    return context.requirements
 
 
 def compute_diff_from_context(context: SharedProjectContext) -> ScopeDiffProposal:
-    """Compute or refresh a ScopeDiffProposal comparing current approved baseline vs. pending changes."""
-    if context.pending_diff is not None:
+    """Compute or refresh a ScopeDiffProposal comparing base snapshot vs current scope."""
+    if context.pending_diff is not None and context.pending_diff.source_input_id.strip():
         return context.pending_diff
 
-    lines: list[ScopeDiffLine] = []
+    base_requirements = _select_base_requirements(context)
+    current_requirements = context.requirements
+    base_by_id = {r.requirement_id: r for r in base_requirements}
+    current_by_id = {r.requirement_id: r for r in current_requirements}
+
     open_conflict_map: dict[str, ConflictCard] = {}
     for c in context.conflicts:
         if c.status == "Open":
             for rid in c.affected_requirement_ids:
                 open_conflict_map.setdefault(rid, c)
 
-    for r in context.requirements:
-        c_card = open_conflict_map.get(r.requirement_id)
-        if r.state == "Conflict" or c_card is not None:
+    ordered_ids: list[str] = []
+    seen_ids: set[str] = set()
+    for r in [*base_requirements, *current_requirements]:
+        if r.requirement_id not in seen_ids:
+            seen_ids.add(r.requirement_id)
+            ordered_ids.append(r.requirement_id)
+
+    lines: list[ScopeDiffLine] = []
+    for rid in ordered_ids:
+        base = base_by_id.get(rid)
+        current = current_by_id.get(rid)
+        c_card = open_conflict_map.get(rid)
+
+        if current is not None and (current.state == "Conflict" or c_card is not None):
+            proposed_text = (
+                c_card.new_client_statement
+                if c_card is not None
+                else current.description
+            )
+            source_quote = (
+                c_card.new_client_statement
+                if c_card is not None
+                else current.source_quote
+            )
+            quote_verified = (
+                c_card.new_quote_verified
+                if c_card is not None
+                else current.quote_verified
+            )
+            reason = (
+                f"Open conflict {c_card.conflict_id}: {c_card.conflict_explanation}"
+                if c_card is not None
+                else "Requirement is classified as Conflict and requires resolution."
+            )
             lines.append(
                 ScopeDiffLine(
-                    requirement_id=r.requirement_id,
-                    title=r.title,
+                    requirement_id=rid,
+                    title=current.title,
                     change_type="conflicting",
-                    previous_text=r.description,
-                    proposed_text=c_card.new_client_statement if c_card else r.description,
-                    previous_state=r.state,
+                    previous_text=base.description if base is not None else None,
+                    proposed_text=proposed_text,
+                    previous_state=base.state if base is not None else None,
                     proposed_state="Conflict",
-                    source_quote=c_card.new_client_statement if c_card else r.source_quote,
-                    quote_verified=c_card.new_quote_verified if c_card else r.quote_verified,
-                    downstream_impact=get_downstream_dependents(r.requirement_id, context.requirements),
-                    conflict_id=c_card.conflict_id if c_card else None,
+                    source_quote=source_quote,
+                    quote_verified=quote_verified,
+                    downstream_impact=get_downstream_dependents(
+                        rid, current_requirements
+                    ),
+                    conflict_id=c_card.conflict_id if c_card is not None else None,
+                    change_reason=reason,
                 )
             )
-        elif r.approval_status == "Pending":
+        elif base is None and current is not None:
             lines.append(
                 ScopeDiffLine(
-                    requirement_id=r.requirement_id,
-                    title=r.title,
-                    change_type="modified",
-                    previous_text=r.description,
-                    proposed_text=r.description,
-                    previous_state=r.state,
-                    proposed_state=r.state,
-                    source_quote=r.source_quote,
-                    quote_verified=r.quote_verified,
-                    downstream_impact=get_downstream_dependents(r.requirement_id, context.requirements),
-                )
-            )
-        else:
-            lines.append(
-                ScopeDiffLine(
-                    requirement_id=r.requirement_id,
-                    title=r.title,
-                    change_type="unchanged",
-                    previous_text=r.description,
-                    proposed_text=r.description,
-                    previous_state=r.state,
-                    proposed_state=r.state,
-                    source_quote=r.source_quote,
-                    quote_verified=r.quote_verified,
+                    requirement_id=rid,
+                    title=current.title,
+                    change_type="added",
+                    previous_text=None,
+                    proposed_text=current.description,
+                    previous_state=None,
+                    proposed_state=current.state,
+                    source_quote=current.source_quote,
+                    quote_verified=current.quote_verified,
                     downstream_impact=[],
+                    change_reason=f"New requirement not present in base v{context.version} snapshot.",
                 )
             )
+        elif current is None and base is not None:
+            lines.append(
+                ScopeDiffLine(
+                    requirement_id=rid,
+                    title=base.title,
+                    change_type="removed",
+                    previous_text=base.description,
+                    proposed_text=None,
+                    previous_state=base.state,
+                    proposed_state=None,
+                    source_quote=base.source_quote,
+                    quote_verified=base.quote_verified,
+                    downstream_impact=[],
+                    change_reason=f"Requirement present in base v{context.version} snapshot but absent from current scope.",
+                )
+            )
+        elif base is not None and current is not None:
+            fields = _meaningful_change_fields(base, current)
+            if fields:
+                if base.state == "Missing" and current.quote_verified:
+                    reason = (
+                        "Verified new client evidence updates a previously Missing "
+                        f"requirement; human approval required. Changed: {', '.join(fields)}."
+                    )
+                else:
+                    reason = f"Changed: {', '.join(fields)}."
+                lines.append(
+                    ScopeDiffLine(
+                        requirement_id=rid,
+                        title=current.title,
+                        change_type="modified",
+                        previous_text=base.description,
+                        proposed_text=current.description,
+                        previous_state=base.state,
+                        proposed_state=current.state,
+                        source_quote=current.source_quote,
+                        quote_verified=current.quote_verified,
+                        downstream_impact=get_downstream_dependents(
+                            rid, current_requirements
+                        ),
+                        change_reason=reason,
+                    )
+                )
+            else:
+                lines.append(
+                    ScopeDiffLine(
+                        requirement_id=rid,
+                        title=base.title,
+                        change_type="unchanged",
+                        previous_text=base.description,
+                        proposed_text=base.description,
+                        previous_state=base.state,
+                        proposed_state=base.state,
+                        source_quote=base.source_quote,
+                        quote_verified=base.quote_verified,
+                        downstream_impact=[],
+                        change_reason=None,
+                    )
+                )
 
     summary = {
         "added": sum(1 for l in lines if l.change_type == "added"),
@@ -195,6 +327,97 @@ def _complete_conflict_rationale(
     if conflict_id not in text:
         return f"{text} (Conflict {conflict_id})"
     return f"{text} (Resolution {resolution_choice})"
+
+
+def _apply_request_clarification_statuses(
+    requirements: list[RequirementNode],
+    cards: list[ConflictCard],
+    extra_target_ids: set[str] | None = None,
+) -> tuple[list[RequirementNode], set[str]]:
+    """Apply Request Clarification statuses consistently for both M5 gate paths.
+
+    Direct conflict targets become Unclear + NeedsClarification. Genuine downstream
+    affected requirements preserve their existing state and only move approval_status
+    to NeedsClarification. Descriptions, quotes, IDs, and dependency edges are untouched.
+    """
+    direct_ids: set[str] = set()
+    downstream_ids: set[str] = set()
+    for card in cards:
+        affected = list(card.affected_requirement_ids)
+        if affected:
+            direct_ids.add(affected[0])
+        for rid in [*affected[1:], *card.downstream_impact]:
+            downstream_ids.add(rid)
+    downstream_ids -= direct_ids
+    extra_ids = set(extra_target_ids or set()) - direct_ids - downstream_ids
+
+    touched_ids: set[str] = set()
+    clarified: list[RequirementNode] = []
+    for req in requirements:
+        rid = req.requirement_id
+        if rid in direct_ids:
+            clarified.append(
+                req.model_copy(
+                    update={"state": "Unclear", "approval_status": "NeedsClarification"}
+                )
+            )
+            touched_ids.add(rid)
+        elif rid in downstream_ids:
+            clarified.append(
+                req.model_copy(update={"approval_status": "NeedsClarification"})
+            )
+            touched_ids.add(rid)
+        elif rid in extra_ids:
+            if req.state == "Conflict":
+                clarified.append(
+                    req.model_copy(
+                        update={"state": "Unclear", "approval_status": "NeedsClarification"}
+                    )
+                )
+            else:
+                clarified.append(
+                    req.model_copy(update={"approval_status": "NeedsClarification"})
+                )
+            touched_ids.add(rid)
+        else:
+            clarified.append(req)
+    return clarified, touched_ids
+
+
+def _attach_request_clarification_evidence(
+    requirements: list[RequirementNode],
+    cards: list[ConflictCard],
+    lines: list[ScopeDiffLine],
+    touched_ids: set[str],
+) -> list[RequirementNode]:
+    quotes_by_id: dict[str, list[str]] = {}
+
+    def add_quote(requirement_id: str | None, quote: str, verified: bool) -> None:
+        if (
+            requirement_id
+            and requirement_id in touched_ids
+            and verified
+            and (quote or "").strip()
+        ):
+            quotes_by_id.setdefault(requirement_id, []).append(quote)
+
+    for card in cards:
+        primary_id = (
+            card.affected_requirement_ids[0] if card.affected_requirement_ids else None
+        )
+        add_quote(primary_id, card.new_client_statement, card.new_quote_verified)
+
+    for line in lines:
+        if line.change_type in ("modified", "conflicting"):
+            add_quote(line.requirement_id, line.source_quote, line.quote_verified)
+
+    updated_requirements: list[RequirementNode] = []
+    for requirement in requirements:
+        updated = requirement
+        for quote in quotes_by_id.get(requirement.requirement_id, []):
+            updated, _ = append_verified_quote(updated, quote, True)
+        updated_requirements.append(updated)
+    return updated_requirements
 
 
 def validate_pending_diff_metadata(context: SharedProjectContext) -> None:
@@ -464,10 +687,8 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
         clarified_reqs: list[RequirementNode] = []
         clarified_conflicts: list[ConflictCard] = []
         resolved_cards: list[ConflictCard] = []
-        target_ids = set(gate.approved_req_ids) | set(gate.rejected_req_ids)
         for c in new_conflicts:
             if c.status == "Open" and c.conflict_id in targeted_conflict_ids:
-                target_ids.update(c.affected_requirement_ids)
                 resolved_card = c.model_copy(
                     update={
                         "status": "Resolved",
@@ -480,20 +701,19 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
                 clarified_conflicts.append(resolved_card)
             else:
                 clarified_conflicts.append(c)
-        for r in new_reqs:
-            if r.requirement_id in target_ids:
-                if r.state == "Conflict":
-                    clarified_reqs.append(
-                        r.model_copy(
-                            update={"state": "Unclear", "approval_status": "NeedsClarification"}
-                        )
-                    )
-                else:
-                    clarified_reqs.append(
-                        r.model_copy(update={"approval_status": "NeedsClarification"})
-                    )
-            else:
-                clarified_reqs.append(r)
+        extra_clarification_ids = set(gate.approved_req_ids) | set(gate.rejected_req_ids)
+        added_line_ids = {
+            line.requirement_id for line in diff.lines if line.change_type == "added"
+        }
+        extra_clarification_ids -= added_line_ids
+        clarified_reqs, touched_clarification_ids = (
+            _apply_request_clarification_statuses(
+                new_reqs, resolved_cards, extra_clarification_ids
+            )
+        )
+        clarified_reqs = _attach_request_clarification_evidence(
+            clarified_reqs, resolved_cards, diff.lines, touched_clarification_ids
+        )
 
         for card in resolved_cards:
             res = targeted_resolutions.get(card.conflict_id)
@@ -600,13 +820,18 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
     line_by_req = {l.requirement_id: l for l in diff.lines}
     req_by_id = {r.requirement_id: r for r in new_reqs}
     clarification_ids: set[str] = set()
+    clarification_cards: list[ConflictCard] = []
     resolved_conflict_audit: list[str] = []
 
     for idx, c in enumerate(new_conflicts):
         if c.status == "Open" and c.conflict_id in res_map:
             res = res_map[c.conflict_id]
             primary_id = c.affected_requirement_ids[0] if c.affected_requirement_ids else None
-            if primary_id and primary_id in req_by_id:
+            if res.resolution == "RequestClarification":
+                clarification_cards.append(c)
+                if primary_id:
+                    clarification_ids.add(primary_id)
+            elif primary_id and primary_id in req_by_id:
                 cur_req = req_by_id[primary_id]
                 diff_line = line_by_req.get(primary_id)
                 if res.resolution == "AdoptNew":
@@ -669,15 +894,6 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
                             "history": [*cur_req.history, rev],
                         }
                     )
-                else:  # RequestClarification
-                    if primary_id:
-                        clarification_ids.add(primary_id)
-                    req_by_id[primary_id] = cur_req.model_copy(
-                        update={
-                            "approval_status": "NeedsClarification",
-                            "state": "Unclear" if cur_req.state == "Conflict" else cur_req.state,
-                        }
-                    )
 
             new_conflicts[idx] = c.model_copy(
                 update={
@@ -707,6 +923,21 @@ def run_m5_diff_gate(req: DiffRequest) -> DiffResponse:
                     downstream_impact=list(c.downstream_impact),
                 )
             )
+
+    if clarification_cards:
+        clarified_requirement_list, touched_clarification_ids = (
+            _apply_request_clarification_statuses(
+                list(req_by_id.values()), clarification_cards
+            )
+        )
+        clarified_requirement_list = _attach_request_clarification_evidence(
+            clarified_requirement_list,
+            clarification_cards,
+            diff.lines,
+            touched_clarification_ids,
+        )
+        req_by_id = {r.requirement_id: r for r in clarified_requirement_list}
+        clarification_ids.update(touched_clarification_ids)
 
     # Apply proposed additions / modifications / removals that were explicitly approved
     proposed_map = {r.requirement_id: r for r in diff.proposed_requirements}

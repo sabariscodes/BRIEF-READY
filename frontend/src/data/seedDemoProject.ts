@@ -255,6 +255,8 @@ export function buildSeedDemoProject(): SharedProjectContext {
     pending_diff: null,
     snapshots: [
       {
+        snapshot_id: 'SNAP-demo-simple-checkout-v1',
+        project_id: 'demo-simple-checkout',
         version: 1,
         timestamp: now,
         trigger_action: 'SEED_DEMO_INIT',

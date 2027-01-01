@@ -13,7 +13,7 @@ import {
 import { extractApiError, runDiffGate } from '../api/client';
 import { useProjectStore } from '../context/ProjectContext';
 import { EmptyProjectBanner, ErrorAlert } from '../components/StatusBadges';
-import type { DiffKind, GateAction, ScopeDiffProposal } from '../types/briefready';
+import type { DiffKind, GateAction, ScopeDiffLine, ScopeDiffProposal } from '../types/briefready';
 
 const SELECTABLE_DIFF_TYPES: ReadonlyArray<DiffKind> = ['added', 'modified', 'removed'];
 
@@ -22,6 +22,30 @@ function getSelectableDiffIds(proposal: ScopeDiffProposal | null): string[] {
   return proposal.lines
     .filter((line) => SELECTABLE_DIFF_TYPES.includes(line.change_type))
     .map((line) => line.requirement_id);
+}
+
+function getChangeExplanation(line: ScopeDiffLine): string | null {
+  if (line.change_reason?.trim()) return line.change_reason.trim();
+  if (line.change_type === 'conflicting') {
+    return line.conflict_id
+      ? `Open conflict ${line.conflict_id} holds a contradiction with the existing requirement.`
+      : 'Requirement has an unresolved conflict needing human resolution.';
+  }
+  if (line.change_type === 'modified') {
+    const reasons: string[] = [];
+    if ((line.previous_text || '') !== (line.proposed_text || '')) {
+      reasons.push('Requirement description differs from the base snapshot.');
+    }
+    if (line.previous_state !== line.proposed_state) {
+      reasons.push(
+        `Status changed from ${line.previous_state || 'none'} to ${line.proposed_state || 'none'}.`
+      );
+    }
+    return reasons.length > 0
+      ? reasons.join(' ')
+      : 'Requirement content or evidence differs from the base snapshot.';
+  }
+  return null;
 }
 
 export const ScopeDiffPage: React.FC = () => {
@@ -45,6 +69,10 @@ export const ScopeDiffPage: React.FC = () => {
 
   const selectableIds = getSelectableDiffIds(diff);
   const activeSelectedIds = selectedIds.filter((id) => selectableIds.includes(id));
+  const genuineLines = diff
+    ? diff.lines.filter((line) => line.change_type !== 'unchanged')
+    : [];
+  const hasGenuineChanges = genuineLines.length > 0;
 
   const handleComputeDiff = async () => {
     setError(null);
@@ -219,6 +247,34 @@ export const ScopeDiffPage: React.FC = () => {
             </button>
           </div>
         </div>
+      ) : !hasGenuineChanges ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-4">
+          <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
+          <div className="text-base font-semibold text-slate-900">
+            No Genuine Scope Changes Detected
+          </div>
+          <p className="text-sm text-slate-600 max-w-lg mx-auto">
+            {diff.diff_id} compares Base v{diff.base_version} against Proposed v
+            {diff.proposed_version}. All requirements match the base snapshot, so nothing is
+            staged for approval.
+          </p>
+          <div className="flex flex-wrap justify-center gap-3">
+            <Link
+              to="/updates"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50"
+            >
+              View Client Updates
+            </Link>
+            <button
+              type="button"
+              onClick={handleComputeDiff}
+              disabled={loading}
+              className="px-4 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 disabled:opacity-60"
+            >
+              Recompute Diff
+            </button>
+          </div>
+        </div>
       ) : (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-4 text-xs">
@@ -251,61 +307,93 @@ export const ScopeDiffPage: React.FC = () => {
           )}
 
           <div className="space-y-2.5">
-            {diff.lines.map((line) => (
-              <div
-                key={`${line.requirement_id}-${line.change_type}`}
-                className="bg-white border border-slate-200 rounded-xl p-4 space-y-2"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    {SELECTABLE_DIFF_TYPES.includes(line.change_type) && (
-                      <input
-                        type="checkbox"
-                        checked={activeSelectedIds.includes(line.requirement_id)}
-                        onChange={() => toggleId(line.requirement_id)}
-                        aria-label={`Select ${line.requirement_id}`}
-                      />
-                    )}
-                    <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-900 text-white">
-                      {line.requirement_id}
+            {genuineLines.map((line) => {
+              const explanation = getChangeExplanation(line);
+              return (
+                <div
+                  key={`${line.requirement_id}-${line.change_type}`}
+                  className="bg-white border border-slate-200 rounded-xl p-4 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      {SELECTABLE_DIFF_TYPES.includes(line.change_type) && (
+                        <input
+                          type="checkbox"
+                          checked={activeSelectedIds.includes(line.requirement_id)}
+                          onChange={() => toggleId(line.requirement_id)}
+                          aria-label={`Select ${line.requirement_id}`}
+                        />
+                      )}
+                      <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-900 text-white">
+                        {line.requirement_id}
+                      </span>
+                      {kindBadge(line.change_type)}
+                      <span className="font-semibold text-sm text-slate-900">{line.title}</span>
+                    </div>
+                    <span
+                      className={`text-xs font-semibold ${
+                        line.quote_verified ? 'text-teal-700' : 'text-red-700'
+                      }`}
+                    >
+                      {line.quote_verified ? 'Source Verified' : 'Unverified Quote'}
                     </span>
-                    {kindBadge(line.change_type)}
-                    <span className="font-semibold text-sm text-slate-900">{line.title}</span>
                   </div>
-                  <span
-                    className={`text-xs font-semibold ${
-                      line.quote_verified ? 'text-teal-700' : 'text-red-700'
-                    }`}
-                  >
-                    {line.quote_verified ? 'Source Verified' : 'Unverified Quote'}
-                  </span>
-                </div>
 
-                {line.previous_text !== line.proposed_text ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                    <div className="rounded bg-slate-50 border border-slate-200 p-2.5">
+                  {line.change_type === 'added' ? (
+                    <div className="rounded bg-blue-50/50 border border-blue-200 p-2.5 text-xs">
+                      <div className="font-semibold text-blue-800">
+                        Proposed (new requirement):
+                      </div>
+                      <div className="text-slate-900">{line.proposed_text}</div>
+                    </div>
+                  ) : line.change_type === 'removed' ? (
+                    <div className="rounded bg-slate-50 border border-slate-200 p-2.5 text-xs">
                       <div className="font-semibold text-slate-500">Previous:</div>
                       <div className="text-slate-700">{line.previous_text || '(none)'}</div>
                     </div>
-                    <div className="rounded bg-blue-50/50 border border-blue-200 p-2.5">
-                      <div className="font-semibold text-blue-800">Proposed:</div>
-                      <div className="text-slate-900">{line.proposed_text || '(removed)'}</div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                      <div className="rounded bg-slate-50 border border-slate-200 p-2.5">
+                        <div className="font-semibold text-slate-500">Previous:</div>
+                        <div className="text-slate-700">{line.previous_text || '(none)'}</div>
+                      </div>
+                      <div className="rounded bg-blue-50/50 border border-blue-200 p-2.5">
+                        <div className="font-semibold text-blue-800">Proposed:</div>
+                        <div className="text-slate-900">{line.proposed_text || '(removed)'}</div>
+                      </div>
                     </div>
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-700">{line.proposed_text}</p>
-                )}
-
-                <div className="text-xs text-slate-500">
-                  Evidence Quote: <span className="italic">"{line.source_quote || '(none)'}"</span>
-                  {line.downstream_impact.length > 0 && (
-                    <span className="ml-3 font-mono text-slate-700">
-                      Downstream Impact: {line.downstream_impact.join(', ')}
-                    </span>
                   )}
+
+                  {explanation &&
+                    (line.change_type === 'modified' ||
+                      line.change_type === 'conflicting') && (
+                      <div className="rounded border border-slate-200 bg-slate-50 p-2.5 text-xs text-slate-600">
+                        <span className="font-semibold text-slate-700">
+                          Why {line.change_type === 'modified' ? 'Modified' : 'Conflicting'}:
+                        </span>{' '}
+                        {explanation}
+                      </div>
+                    )}
+
+                  {line.change_type === 'added' && explanation && (
+                    <div className="text-xs text-slate-600">
+                      <span className="font-semibold text-slate-700">Why Added:</span>{' '}
+                      {explanation}
+                    </div>
+                  )}
+
+                  <div className="text-xs text-slate-500">
+                    Evidence Quote:{' '}
+                    <span className="italic">&quot;{line.source_quote || '(none)'}&quot;</span>
+                    {line.downstream_impact.length > 0 && (
+                      <span className="ml-3 font-mono text-slate-700">
+                        Downstream Impact: {line.downstream_impact.join(', ')}
+                      </span>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           {/* Human Approval Gate */}

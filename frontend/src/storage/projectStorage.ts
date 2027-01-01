@@ -68,8 +68,10 @@ export async function persistSnapshotsToIndexedDB(
     const tx = db.transaction(IDB_STORE, 'readwrite');
     const store = tx.objectStore(IDB_STORE);
     for (const snap of snapshots) {
+      const suffix =
+        snap.snapshot_id?.trim() || `v${snap.version}-${snap.timestamp}`;
       store.put({
-        key: `${projectId}::v${snap.version}`,
+        key: `${projectId}::${suffix}`,
         projectId,
         version: snap.version,
         snapshot: snap,

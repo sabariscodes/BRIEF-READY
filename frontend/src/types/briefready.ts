@@ -47,6 +47,7 @@ export interface RequirementNode {
   description: string;
   category: RequirementCategory;
   source_quote: string;
+  additional_evidence?: string[];
   source_input_id: string;
   state: RequirementState;
   approval_status: ApprovalStatus;
@@ -180,6 +181,7 @@ export interface ScopeDiffLine {
   quote_verified: boolean;
   downstream_impact: string[];
   conflict_id: string | null;
+  change_reason?: string | null;
 }
 
 export interface ScopeDiffProposal {
@@ -226,6 +228,8 @@ export interface ActivityEntry {
 }
 
 export interface VersionSnapshot {
+  snapshot_id?: string;
+  project_id?: string | null;
   version: number;
   timestamp: string;
   trigger_action: string;

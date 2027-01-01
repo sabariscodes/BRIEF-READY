@@ -74,6 +74,7 @@ class RequirementNode(BaseModel):
     description: str
     category: RequirementCategory = "functional"
     source_quote: str = ""
+    additional_evidence: list[str] = Field(default_factory=list)
     source_input_id: str = "IN-01"
     state: RequirementState = "Unclear"
     approval_status: ApprovalStatus = "Pending"
@@ -228,6 +229,7 @@ class ScopeDiffLine(BaseModel):
     quote_verified: bool = False
     downstream_impact: list[str] = Field(default_factory=list)
     conflict_id: str | None = None
+    change_reason: str | None = None
 
 
 class ScopeDiffProposal(BaseModel):
@@ -276,6 +278,8 @@ class ActivityEntry(BaseModel):
 
 
 class VersionSnapshot(BaseModel):
+    snapshot_id: str = ""
+    project_id: str | None = None
     version: int
     timestamp: str = Field(default_factory=utc_now_iso)
     trigger_action: str

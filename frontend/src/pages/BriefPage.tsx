@@ -23,6 +23,7 @@ import {
   RequirementStateBadge,
 } from '../components/StatusBadges';
 import type {
+  ApprovalStatus,
   BriefResponse,
   InterpretationRecord,
   RequirementNode,
@@ -39,8 +40,18 @@ const KNOWN_REQUIREMENT_STATES: readonly RequirementState[] = [
   'Conflict',
 ];
 
+const KNOWN_APPROVAL_STATUSES: readonly ApprovalStatus[] = [
+  'Pending',
+  'Approved',
+  'Rejected',
+  'NeedsClarification',
+];
+
 const isRequirementState = (value: string): value is RequirementState =>
   (KNOWN_REQUIREMENT_STATES as readonly string[]).includes(value);
+
+const isApprovalStatus = (value: string): value is ApprovalStatus =>
+  (KNOWN_APPROVAL_STATUSES as readonly string[]).includes(value);
 
 const formatDecisionTime = (timestamp: string): string => {
   const date = new Date(timestamp);
@@ -105,19 +116,61 @@ const buildUnresolvedItemViews = (
   });
 };
 
+type UnresolvedGroupKey =
+  | 'Unclear'
+  | 'Missing'
+  | 'Conflict'
+  | 'NeedsClarification'
+  | 'PendingApproval'
+  | 'Rejected'
+  | 'Other';
+
+const UNRESOLVED_GROUP_ORDER: readonly UnresolvedGroupKey[] = [
+  'Unclear',
+  'Missing',
+  'Conflict',
+  'NeedsClarification',
+  'PendingApproval',
+  'Rejected',
+  'Other',
+];
+
+const getUnresolvedGroupKey = (item: {
+  state: string;
+  approvalStatus: string | null;
+}): UnresolvedGroupKey => {
+  if (item.state === 'Unclear') return 'Unclear';
+  if (item.state === 'Missing') return 'Missing';
+  if (item.state === 'Conflict') return 'Conflict';
+  if (item.approvalStatus === 'NeedsClarification') return 'NeedsClarification';
+  if (item.approvalStatus === 'Pending') return 'PendingApproval';
+  if (item.approvalStatus === 'Rejected') return 'Rejected';
+  return 'Other';
+};
+
 const unresolvedGroupMeta = (
-  state: string
+  key: UnresolvedGroupKey
 ): { label: string; accent: string; dot: string } => {
-  if (state === 'Unclear') {
-    return { label: 'Unclear', accent: 'border-l-amber-400', dot: 'bg-amber-400' };
+  switch (key) {
+    case 'Unclear':
+      return { label: 'Unclear', accent: 'border-l-amber-400', dot: 'bg-amber-400' };
+    case 'Missing':
+      return { label: 'Missing', accent: 'border-l-slate-400', dot: 'bg-slate-400' };
+    case 'Conflict':
+      return { label: 'Conflict', accent: 'border-l-red-400', dot: 'bg-red-400' };
+    case 'NeedsClarification':
+      return {
+        label: 'Needs Clarification',
+        accent: 'border-l-teal-400',
+        dot: 'bg-teal-400',
+      };
+    case 'PendingApproval':
+      return { label: 'Pending Approval', accent: 'border-l-blue-400', dot: 'bg-blue-400' };
+    case 'Rejected':
+      return { label: 'Rejected', accent: 'border-l-rose-400', dot: 'bg-rose-400' };
+    default:
+      return { label: 'Other Pending', accent: 'border-l-slate-300', dot: 'bg-slate-300' };
   }
-  if (state === 'Missing') {
-    return { label: 'Missing', accent: 'border-l-slate-400', dot: 'bg-slate-400' };
-  }
-  if (state === 'Conflict') {
-    return { label: 'Conflict', accent: 'border-l-red-400', dot: 'bg-red-400' };
-  }
-  return { label: 'Other Pending', accent: 'border-l-blue-400', dot: 'bg-blue-400' };
 };
 
 export const BriefPage: React.FC = () => {
@@ -282,17 +335,10 @@ export const BriefPage: React.FC = () => {
         activeProject
       )
     : [];
-  const unresolvedStateOrder = ['Unclear', 'Missing', 'Conflict'];
-  const unresolvedGroups = [
-    ...unresolvedStateOrder.map((state) => ({
-      state,
-      items: unresolvedItems.filter((item) => item.state === state),
-    })),
-    {
-      state: 'Other',
-      items: unresolvedItems.filter((item) => !unresolvedStateOrder.includes(item.state)),
-    },
-  ];
+  const unresolvedGroups = UNRESOLVED_GROUP_ORDER.map((key) => ({
+    key,
+    items: unresolvedItems.filter((item) => getUnresolvedGroupKey(item) === key),
+  }));
 
   return (
     <div className="space-y-6">
@@ -659,10 +705,10 @@ export const BriefPage: React.FC = () => {
                   <div className="space-y-3">
                     {unresolvedGroups.map((group) => {
                       if (group.items.length === 0) return null;
-                      const meta = unresolvedGroupMeta(group.state);
+                      const meta = unresolvedGroupMeta(group.key);
                       return (
                         <div
-                          key={group.state}
+                          key={group.key}
                           className={`space-y-2 rounded-lg border border-l-4 border-slate-200 bg-slate-50/40 p-3 ${meta.accent}`}
                         >
                           <div className="flex items-center gap-2">
@@ -689,7 +735,7 @@ export const BriefPage: React.FC = () => {
                                         </span>
                                       )}
                                     </span>
-                                    <span className="flex shrink-0 items-center gap-2">
+                                    <span className="flex shrink-0 flex-wrap items-center justify-end gap-2">
                                       {isRequirementState(item.state) ? (
                                         <RequirementStateBadge state={item.state} />
                                       ) : (
@@ -697,6 +743,14 @@ export const BriefPage: React.FC = () => {
                                           {item.state}
                                         </span>
                                       )}
+                                      {item.approvalStatus &&
+                                        (isApprovalStatus(item.approvalStatus) ? (
+                                          <ApprovalStatusBadge status={item.approvalStatus} />
+                                        ) : (
+                                          <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                                            {item.approvalStatus}
+                                          </span>
+                                        ))}
                                       <ChevronDown
                                         className="h-3.5 w-3.5 text-slate-400 group-open:rotate-180"
                                         aria-hidden="true"

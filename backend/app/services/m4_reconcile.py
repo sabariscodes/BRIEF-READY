@@ -18,6 +18,15 @@ from app.models.schemas import (
 )
 from app.services.evidence import verify_quote_against_text
 from app.services.graph_engine import get_downstream_dependents
+from app.services.requirement_integrity import (
+    append_additional_evidence,
+    append_verified_quote,
+    evidence_matches_requirement,
+    find_evidence_association,
+    find_overlap_for_requirement,
+    sanitize_new_requirement_dependencies,
+    should_suppress_overlap,
+)
 
 _VALID_CATEGORIES: set[str] = {
     "functional",
@@ -27,6 +36,10 @@ _VALID_CATEGORIES: set[str] = {
     "deadline",
     "deliverable",
 }
+
+
+def _normalize_content(value: str | None) -> str:
+    return " ".join((value or "").split()).casefold()
 
 
 async def run_m4_reconcile(
@@ -59,6 +72,7 @@ async def run_m4_reconcile(
     diff_lines: list[ScopeDiffLine] = []
     warnings: list[str] = []
     touched_ids: set[str] = set()
+    added_nodes: list[RequirementNode] = []
 
     for ch in changes:
         if not isinstance(ch, dict):
@@ -90,7 +104,135 @@ async def run_m4_reconcile(
         if not quote_ok:
             warnings.append(f"{target_id or title}: {quote_note}")
 
+        bypass_overlap_matching = False
+        if kind == "modification" and target_id and target_id in req_index and quote_ok and source_quote.strip():
+            semantic_candidate = RequirementNode(
+                requirement_id="__EVIDENCE__",
+                title="",
+                description=source_quote,
+                category=cat,
+                source_quote=source_quote,
+                source_input_id=input_id,
+                state="Unclear",
+                approval_status="Pending",
+                depends_on=[],
+                implied_screens=0,
+                implied_tables=0,
+                version=1,
+                quote_verified=True,
+                review_flagged=False,
+                verification_note=quote_note,
+            )
+            target_node = current_reqs[req_index[target_id]]
+            if not evidence_matches_requirement(semantic_candidate, target_node):
+                association = find_evidence_association(
+                    semantic_candidate, current_reqs
+                )
+                if association is not None and association[0] != target_id:
+                    reassigned_id, match_score, match_reason = association
+                    warnings.append(
+                        f"[MIS_TARGETED_UPDATE_REASSIGNED] Proposed modification '{title}' "
+                        f"targeted {target_id} but verified evidence semantically matches "
+                        f"{reassigned_id} ({match_reason}, score {match_score:.2f}); "
+                        f"reassigned to {reassigned_id}."
+                    )
+                    target_id = reassigned_id
+                else:
+                    warnings.append(
+                        f"[UNVERIFIED_TARGET_UPDATE] Proposed modification '{title}' for "
+                        f"{target_id} has verified evidence that does not semantically match "
+                        f"{target_id}; retained as a pending addition for human review."
+                    )
+                    kind = "addition"
+                    target_id = None
+                    bypass_overlap_matching = True
+
         if kind == "addition" or not target_id or target_id not in req_index:
+            addition_pool = [*current_reqs, *added_nodes]
+            candidate_deps = [d for d in deps if d in used_ids]
+            candidate = RequirementNode(
+                requirement_id="__NEW__",
+                title=title,
+                description=proposed_desc,
+                category=cat,
+                source_quote=source_quote,
+                source_input_id=input_id,
+                state="Confirmed" if quote_ok else "Unclear",
+                approval_status="Pending",
+                depends_on=candidate_deps,
+                implied_screens=1,
+                implied_tables=1 if "account" in proposed_desc.casefold() or "order" in proposed_desc.casefold() else 0,
+                version=1,
+                quote_verified=quote_ok,
+                review_flagged=not quote_ok,
+                verification_note=quote_note,
+            )
+            overlap = (
+                None
+                if bypass_overlap_matching
+                else find_overlap_for_requirement(candidate, addition_pool)
+            )
+            if overlap is not None and should_suppress_overlap(overlap):
+                matched = next(
+                    (r for r in addition_pool if r.requirement_id == overlap.duplicate_of),
+                    None,
+                )
+                matched_title = matched.title if matched else overlap.duplicate_of
+                missing_note = (
+                    "; existing Missing requirement was not regenerated"
+                    if matched is not None and matched.state == "Missing"
+                    else ""
+                )
+                evidence_note = ""
+                if matched is not None:
+                    updated_target, evidence_added = append_additional_evidence(
+                        matched, candidate
+                    )
+                    if evidence_added:
+                        if any(
+                            r.requirement_id == updated_target.requirement_id
+                            for r in current_reqs
+                        ):
+                            current_reqs = [
+                                updated_target
+                                if r.requirement_id == updated_target.requirement_id
+                                else r
+                                for r in current_reqs
+                            ]
+                        else:
+                            added_nodes = [
+                                updated_target
+                                if r.requirement_id == updated_target.requirement_id
+                                else r
+                                for r in added_nodes
+                            ]
+                        proposed_reqs = [
+                            updated_target
+                            if r.requirement_id == updated_target.requirement_id
+                            else r
+                            for r in proposed_reqs
+                        ]
+                        evidence_note = (
+                            f"; additional evidence recorded against "
+                            f"{updated_target.requirement_id}"
+                        )
+                warnings.append(
+                    f"[DUPLICATE_REQUIREMENT_SUPPRESSED] Proposed addition '{title}' "
+                    f"duplicates {overlap.duplicate_of} ('{matched_title}') and was not "
+                    f"added as a separate requirement{missing_note}{evidence_note}."
+                )
+                continue
+            if overlap is not None:
+                matched = next(
+                    (r for r in addition_pool if r.requirement_id == overlap.duplicate_of),
+                    None,
+                )
+                matched_title = matched.title if matched else overlap.duplicate_of
+                warnings.append(
+                    f"[OVERLAPPING_REQUIREMENT] Proposed addition '{title}' semantically "
+                    f"overlaps {overlap.duplicate_of} ('{matched_title}', similarity "
+                    f"{overlap.similarity:.2f}); kept pending for explicit human consolidation."
+                )
             while f"REQ-{next_seq:02d}" in used_ids:
                 next_seq += 1
             new_id = f"REQ-{next_seq:02d}"
@@ -105,7 +247,7 @@ async def run_m4_reconcile(
                 source_input_id=input_id,
                 state="Confirmed" if quote_ok else "Unclear",
                 approval_status="Pending",
-                depends_on=[d for d in deps if d in used_ids],
+                depends_on=candidate_deps,
                 implied_screens=1,
                 implied_tables=1 if "account" in proposed_desc.casefold() or "order" in proposed_desc.casefold() else 0,
                 version=1,
@@ -126,6 +268,12 @@ async def run_m4_reconcile(
                     )
                 ],
             )
+            cleaned_nodes, dependency_warnings = sanitize_new_requirement_dependencies(
+                [new_node], addition_pool
+            )
+            new_node = cleaned_nodes[0]
+            warnings.extend(dependency_warnings)
+            added_nodes.append(new_node)
             proposed_reqs.append(new_node)
             diff_lines.append(
                 ScopeDiffLine(
@@ -139,6 +287,7 @@ async def run_m4_reconcile(
                     source_quote=source_quote,
                     quote_verified=quote_ok,
                     downstream_impact=[],
+                    change_reason=f"New requirement from client reply {input_id}.",
                 )
             )
             continue
@@ -202,6 +351,7 @@ async def run_m4_reconcile(
                     quote_verified=quote_ok,
                     downstream_impact=downstream,
                     conflict_id=conflict_id,
+                    change_reason=f"Conflict {conflict_id}: {conflict_expl}",
                 )
             )
         elif kind == "removal":
@@ -219,22 +369,156 @@ async def run_m4_reconcile(
                     source_quote=source_quote,
                     quote_verified=quote_ok,
                     downstream_impact=downstream,
+                    change_reason=f"Removal proposed from client reply {input_id}.",
                 )
             )
         else:
-            # Non-approved modification staged for PR review
-            staged = existing_node.model_copy(
-                update={
-                    "description": proposed_desc,
-                    "source_quote": source_quote or existing_node.source_quote,
-                    "source_input_id": input_id,
-                    "quote_verified": quote_ok,
-                    "review_flagged": not quote_ok,
-                    "verification_note": quote_note,
-                    "state": "Confirmed" if quote_ok else "Unclear",
-                }
+            quote_provided = bool(source_quote.strip())
+            staged_quote = source_quote if quote_provided else existing_node.source_quote
+            staged_verified = quote_ok if quote_provided else existing_node.quote_verified
+            staged_note = quote_note if quote_provided else existing_node.verification_note
+
+            if existing_node.state == "Missing" and not (
+                quote_provided and quote_ok
+            ):
+                warnings.append(
+                    f"[MISSING_REQUIREMENT_UPDATE_IGNORED] {target_id}: update lacks "
+                    "verified new client evidence; Missing requirement and original quote are preserved."
+                )
+                diff_lines.append(
+                    ScopeDiffLine(
+                        requirement_id=target_id,
+                        title=existing_node.title,
+                        change_type="unchanged",
+                        previous_text=existing_node.description,
+                        proposed_text=existing_node.description,
+                        previous_state=existing_node.state,
+                        proposed_state=existing_node.state,
+                        source_quote=existing_node.source_quote,
+                        quote_verified=existing_node.quote_verified,
+                        downstream_impact=[],
+                        change_reason="Missing requirement preserved; no verified new client evidence.",
+                    )
+                )
+                continue
+
+            if existing_node.state == "Missing":
+                staged_state = "Unclear"
+                staged = existing_node.model_copy(
+                    update={
+                        "description": proposed_desc,
+                        "source_quote": staged_quote,
+                        "source_input_id": input_id,
+                        "quote_verified": staged_verified,
+                        "review_flagged": False,
+                        "verification_note": staged_note,
+                        "state": staged_state,
+                    }
+                )
+                changed_fields: list[str] = []
+                if _normalize_content(proposed_desc) != _normalize_content(
+                    existing_node.description
+                ):
+                    changed_fields.append("description")
+                if _normalize_content(staged_quote) != _normalize_content(
+                    existing_node.source_quote
+                ):
+                    changed_fields.append("source quote")
+                if staged_verified != existing_node.quote_verified:
+                    changed_fields.append("quote verification")
+                if not changed_fields:
+                    diff_lines.append(
+                        ScopeDiffLine(
+                            requirement_id=target_id,
+                            title=existing_node.title,
+                            change_type="unchanged",
+                            previous_text=existing_node.description,
+                            proposed_text=existing_node.description,
+                            previous_state=existing_node.state,
+                            proposed_state=existing_node.state,
+                            source_quote=existing_node.source_quote,
+                            quote_verified=existing_node.quote_verified,
+                            downstream_impact=[],
+                            change_reason="Missing requirement preserved; no meaningful change.",
+                        )
+                    )
+                    continue
+                reason = (
+                    "Verified new client evidence updates a previously Missing "
+                    f"requirement; human approval required. Changed: {', '.join(changed_fields)}."
+                )
+            else:
+                staged_state = (
+                    "Confirmed"
+                    if (quote_provided and quote_ok)
+                    else ("Unclear" if quote_provided else existing_node.state)
+                )
+                staged = existing_node.model_copy(
+                    update={
+                        "description": proposed_desc,
+                        "source_quote": staged_quote,
+                        "source_input_id": (
+                            input_id if quote_provided else existing_node.source_input_id
+                        ),
+                        "quote_verified": staged_verified,
+                        "review_flagged": (
+                            not staged_verified if quote_provided else existing_node.review_flagged
+                        ),
+                        "verification_note": staged_note,
+                        "state": staged_state,
+                    }
+                )
+                changed_fields = []
+                if _normalize_content(proposed_desc) != _normalize_content(
+                    existing_node.description
+                ):
+                    changed_fields.append("description")
+                if _normalize_content(staged_quote) != _normalize_content(
+                    existing_node.source_quote
+                ):
+                    changed_fields.append("source quote")
+                if staged_verified != existing_node.quote_verified:
+                    changed_fields.append("quote verification")
+                if not changed_fields:
+                    diff_lines.append(
+                        ScopeDiffLine(
+                            requirement_id=target_id,
+                            title=existing_node.title,
+                            change_type="unchanged",
+                            previous_text=existing_node.description,
+                            proposed_text=existing_node.description,
+                            previous_state=existing_node.state,
+                            proposed_state=existing_node.state,
+                            source_quote=existing_node.source_quote,
+                            quote_verified=existing_node.quote_verified,
+                            downstream_impact=[],
+                            change_reason="Re-extracted content matches existing requirement.",
+                        )
+                    )
+                    continue
+                reason = (
+                    "Client reply changes corresponding fields: "
+                    + ", ".join(changed_fields)
+                    + "."
+                )
+
+            proposed_reqs = [
+                staged if r.requirement_id == target_id else r for r in proposed_reqs
+            ]
+            evidence_quote = staged_quote if (quote_provided and quote_ok) else ""
+            evidence_target, evidence_added = append_verified_quote(
+                existing_node, evidence_quote, quote_provided and quote_ok
             )
-            proposed_reqs = [staged if r.requirement_id == target_id else r for r in proposed_reqs]
+            if evidence_added:
+                current_reqs[idx] = evidence_target
+                proposed_reqs = [
+                    r.model_copy(
+                        update={"additional_evidence": evidence_target.additional_evidence}
+                    )
+                    if r.requirement_id == target_id
+                    else r
+                    for r in proposed_reqs
+                ]
             diff_lines.append(
                 ScopeDiffLine(
                     requirement_id=target_id,
@@ -244,9 +528,10 @@ async def run_m4_reconcile(
                     proposed_text=proposed_desc,
                     previous_state=existing_node.state,
                     proposed_state=staged.state,
-                    source_quote=source_quote,
-                    quote_verified=quote_ok,
+                    source_quote=staged_quote,
+                    quote_verified=staged_verified,
                     downstream_impact=downstream,
+                    change_reason=reason,
                 )
             )
 

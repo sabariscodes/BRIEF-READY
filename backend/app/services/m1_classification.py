@@ -19,6 +19,12 @@ from app.models.schemas import (
 from app.services.evidence import verify_requirement_evidence
 from app.services.graph_engine import validate_dependency_graph
 from app.services.metrics import build_snapshot, compute_assumption_meter, compute_bqs
+from app.services.requirement_integrity import (
+    append_additional_evidence,
+    find_suppressing_overlap,
+    requirement_tokens,
+    sanitize_new_requirement_dependencies,
+)
 
 _VALID_CATEGORIES: set[str] = {
     "functional",
@@ -138,10 +144,18 @@ async def run_m1_classification(
     extracted_nodes: list[RequirementNode] = []
     warnings: list[str] = []
 
+    item_entries: list[tuple[dict[str, Any], str]] = []
+    raw_id_remap: dict[str, str] = {}
     for item in raw_items:
         if not isinstance(item, dict):
             continue
-        rid = alloc_id(item.get("requirement_id"))
+        raw_candidate_id = item.get("requirement_id")
+        rid = alloc_id(raw_candidate_id)
+        if isinstance(raw_candidate_id, str) and raw_candidate_id.strip():
+            raw_id_remap.setdefault(raw_candidate_id.strip(), rid)
+        item_entries.append((item, rid))
+
+    for item, rid in item_entries:
         title = str(item.get("title") or f"Requirement {rid}").strip()
         desc = str(item.get("description") or title).strip()
         cat_raw = str(item.get("category") or "functional").strip().lower()
@@ -151,7 +165,11 @@ async def run_m1_classification(
         source_quote = str(item.get("source_quote") or "").strip()
         raw_deps = item.get("depends_on")
         deps = (
-            [str(d).strip() for d in raw_deps if str(d).strip()]
+            [
+                raw_id_remap.get(str(d).strip(), str(d).strip())
+                for d in raw_deps
+                if str(d).strip()
+            ]
             if isinstance(raw_deps, list)
             else []
         )
@@ -193,6 +211,100 @@ async def run_m1_classification(
         verified_node = verified_node.model_copy(update={"history": [rev]})
         extracted_nodes.append(verified_node)
 
+    accepted_nodes: list[RequirementNode] = []
+    updated_existing_reqs = list(existing_reqs)
+    duplicate_pool: list[RequirementNode] = [*updated_existing_reqs]
+    duplicate_warnings: list[str] = []
+    unrelated_missing_warnings: list[str] = []
+    suppressed_id_map: dict[str, str] = {}
+    followup_text_tokens = requirement_tokens(req.raw_text) if existing_ctx else set()
+    for node in extracted_nodes:
+        overlap = find_suppressing_overlap(node, duplicate_pool)
+        if overlap is not None:
+            suppressed_id_map[node.requirement_id] = overlap.duplicate_of
+            matched = next(
+                (r for r in duplicate_pool if r.requirement_id == overlap.duplicate_of),
+                None,
+            )
+            matched_title = matched.title if matched else overlap.duplicate_of
+            missing_note = (
+                "; existing Missing requirement was not regenerated"
+                if matched is not None and matched.state == "Missing"
+                else ""
+            )
+            evidence_note = ""
+            if matched is not None:
+                updated_target, evidence_added = append_additional_evidence(matched, node)
+                if evidence_added:
+                    if any(
+                        r.requirement_id == updated_target.requirement_id
+                        for r in updated_existing_reqs
+                    ):
+                        updated_existing_reqs = [
+                            updated_target
+                            if r.requirement_id == updated_target.requirement_id
+                            else r
+                            for r in updated_existing_reqs
+                        ]
+                    else:
+                        accepted_nodes = [
+                            updated_target
+                            if r.requirement_id == updated_target.requirement_id
+                            else r
+                            for r in accepted_nodes
+                        ]
+                    duplicate_pool = [
+                        updated_target
+                        if r.requirement_id == updated_target.requirement_id
+                        else r
+                        for r in duplicate_pool
+                    ]
+                    evidence_note = (
+                        f"; additional evidence recorded against {updated_target.requirement_id}"
+                    )
+            duplicate_warnings.append(
+                f"[DUPLICATE_REQUIREMENT_SUPPRESSED] Proposed {node.requirement_id} "
+                f"('{node.title}') duplicates {overlap.duplicate_of} ('{matched_title}') and was not "
+                f"added as a separate requirement{missing_note}{evidence_note}."
+            )
+            continue
+        if existing_ctx is not None and node.state == "Missing":
+            candidate_title_tokens = requirement_tokens(node.title)
+            candidate_context_tokens = requirement_tokens(
+                f"{node.title} {node.description}"
+            )
+            if (
+                not (candidate_title_tokens & followup_text_tokens)
+                or len(candidate_context_tokens & followup_text_tokens) < 2
+            ):
+                unrelated_missing_warnings.append(
+                    f"[UNRELATED_MISSING_REQUIREMENT_SUPPRESSED] Proposed "
+                    f"{node.requirement_id} ('{node.title}') is a generic Missing requirement "
+                    "not grounded in the follow-up text and was not added."
+                )
+                continue
+        accepted_nodes.append(node)
+        duplicate_pool.append(node)
+    if suppressed_id_map:
+        remapped_nodes: list[RequirementNode] = []
+        for node in accepted_nodes:
+            mapped_dependencies = [
+                suppressed_id_map.get(dep, dep) for dep in node.depends_on
+            ]
+            if mapped_dependencies != node.depends_on:
+                node = node.model_copy(update={"depends_on": mapped_dependencies})
+            remapped_nodes.append(node)
+        accepted_nodes = remapped_nodes
+    extracted_nodes = accepted_nodes
+    existing_reqs = updated_existing_reqs
+
+    extracted_nodes, dependency_warnings = sanitize_new_requirement_dependencies(
+        extracted_nodes, existing_reqs
+    )
+    warnings.extend(duplicate_warnings)
+    warnings.extend(unrelated_missing_warnings)
+    warnings.extend(dependency_warnings)
+
     all_reqs = existing_reqs + extracted_nodes
     graph_issues = validate_dependency_graph(all_reqs)
     for issue in graph_issues:
@@ -206,6 +318,21 @@ async def run_m1_classification(
             f"{unverified_count} extracted requirement(s) lacked verbatim quotes and were flagged for review."
         )
 
+    integrity_suffix = ""
+    integrity_parts: list[str] = []
+    if duplicate_warnings:
+        integrity_parts.append(f"Suppressed {len(duplicate_warnings)} duplicate candidate(s)")
+    if unrelated_missing_warnings:
+        integrity_parts.append(
+            f"suppressed {len(unrelated_missing_warnings)} unrelated Missing candidate(s)"
+        )
+    if dependency_warnings:
+        integrity_parts.append(
+            f"pruned {len(dependency_warnings)} unjustified dependency edge(s)"
+        )
+    if integrity_parts:
+        integrity_suffix = " " + "; ".join(integrity_parts) + "; see warnings."
+
     now = utc_now_iso()
     if existing_ctx:
         ctx = existing_ctx.model_copy(
@@ -218,7 +345,10 @@ async def run_m1_classification(
                     ActivityEntry(
                         activity_id=f"ACT-{len(existing_ctx.activity_log) + 1:03d}",
                         module="M1 Classification",
-                        summary=f"Extracted {len(extracted_nodes)} requirements from {input_id} ({unverified_count} unverified quotes flagged).",
+                        summary=(
+                            f"Extracted {len(extracted_nodes)} requirements from {input_id} "
+                            f"({unverified_count} unverified quotes flagged).{integrity_suffix}"
+                        ),
                         actor=f"{provider} + Python Verifier",
                     ),
                 ],
@@ -237,18 +367,22 @@ async def run_m1_classification(
                 ActivityEntry(
                     activity_id="ACT-001",
                     module="M1 Classification",
-                    summary=f"Initialized project with {len(extracted_nodes)} extracted requirements ({unverified_count} quote warnings).",
+                    summary=(
+                        f"Initialized project with {len(extracted_nodes)} extracted requirements "
+                        f"({unverified_count} quote warnings).{integrity_suffix}"
+                    ),
                     actor=f"{provider} + Python Verifier",
                 )
             ],
         )
 
-    snapshot = build_snapshot(
-        ctx,
-        trigger_action="M1_ANALYZE",
-        summary=f"Initial M1 extraction ({len(extracted_nodes)} items, {unverified_count} unverified).",
-    )
-    ctx = ctx.model_copy(update={"snapshots": [*ctx.snapshots, snapshot]})
+    if existing_ctx is None:
+        snapshot = build_snapshot(
+            ctx,
+            trigger_action="M1_ANALYZE",
+            summary=f"Initial M1 extraction ({len(extracted_nodes)} items, {unverified_count} unverified).",
+        )
+        ctx = ctx.model_copy(update={"snapshots": [*ctx.snapshots, snapshot]})
 
     return AnalyzeResponse(
         project_context=ctx,

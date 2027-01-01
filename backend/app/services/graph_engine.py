@@ -7,6 +7,10 @@ from app.models.schemas import (
     ScopeStrip,
     ValidationIssue,
 )
+from app.services.requirement_integrity import (
+    dependency_rejection_reason,
+    find_requirement_overlaps,
+)
 
 # Deterministic architectural capability rules used to compute graph-based scope counts.
 # Gemini NEVER supplies screen or database table numbers; Python derives them from
@@ -28,6 +32,7 @@ def validate_dependency_graph(requirements: list[RequirementNode]) -> list[Valid
     issues: list[ValidationIssue] = []
     seen_ids: set[str] = set()
     id_set = {r.requirement_id for r in requirements}
+    req_by_id = {r.requirement_id: r for r in requirements}
 
     for req in requirements:
         if req.requirement_id in seen_ids:
@@ -60,6 +65,22 @@ def validate_dependency_graph(requirements: list[RequirementNode]) -> list[Valid
                         message=f"{req.requirement_id} references unknown dependency '{dep}'.",
                     )
                 )
+            else:
+                dep_node = req_by_id.get(dep)
+                reason = (
+                    dependency_rejection_reason(req, dep_node)
+                    if dep_node is not None
+                    else None
+                )
+                if reason:
+                    issues.append(
+                        ValidationIssue(
+                            severity="warning",
+                            code="UNJUSTIFIED_DEPENDENCY",
+                            requirement_id=req.requirement_id,
+                            message=f"Unjustified dependency: {reason}.",
+                        )
+                    )
 
     # Detect duplicate titles (case-insensitive)
     title_map: dict[str, str] = {}
@@ -79,6 +100,35 @@ def validate_dependency_graph(requirements: list[RequirementNode]) -> list[Valid
             )
         else:
             title_map[norm_title] = req.requirement_id
+
+    # Warn about exact duplicates and semantic overlaps without auto-merging them.
+    for overlap in find_requirement_overlaps(requirements):
+        if overlap.kind == "exact":
+            issues.append(
+                ValidationIssue(
+                    severity="warning",
+                    code="DUPLICATE_REQUIREMENT",
+                    requirement_id=overlap.requirement_id,
+                    message=(
+                        f"{overlap.requirement_id} is an exact duplicate of "
+                        f"{overlap.duplicate_of} ({overlap.reason})."
+                    ),
+                )
+            )
+        else:
+            issues.append(
+                ValidationIssue(
+                    severity="warning",
+                    code="OVERLAPPING_REQUIREMENT",
+                    requirement_id=overlap.requirement_id,
+                    message=(
+                        f"{overlap.requirement_id} semantically overlaps "
+                        f"{overlap.duplicate_of} (similarity {overlap.similarity:.2f}: "
+                        f"{overlap.reason}). Keep separate unless a human consolidation "
+                        "decision is explicitly recorded."
+                    ),
+                )
+            )
 
     # Cycle detection via 3-color DFS on valid edges
     adj: dict[str, list[str]] = {

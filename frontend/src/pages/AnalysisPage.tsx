@@ -180,6 +180,21 @@ export const AnalysisPage: React.FC = () => {
 
             <p className="text-sm text-slate-700">{req.description}</p>
 
+            {req.additional_evidence && req.additional_evidence.length > 0 && (
+              <div className="rounded-lg border border-teal-200 bg-teal-50/60 p-3 text-xs space-y-1.5">
+                <div className="font-semibold text-teal-900">
+                  Additional Evidence ({req.additional_evidence.length})
+                </div>
+                <ul className="space-y-1">
+                  {req.additional_evidence.map((quote, idx) => (
+                    <li key={idx} className="italic text-slate-800">
+                      &quot;{quote}&quot;
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs bg-slate-50 border border-slate-200 rounded-lg p-3">
               <div>
                 <span className="font-semibold text-slate-600">Quote: </span>

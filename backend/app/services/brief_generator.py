@@ -12,7 +12,11 @@ from app.models.schemas import (
     SharedProjectContext,
     utc_now_iso,
 )
-from app.services.metrics import compute_assumption_meter, compute_bqs
+from app.services.metrics import (
+    compute_assumption_meter,
+    compute_bqs,
+    select_snapshot_for_version,
+)
 
 _APPROVED_REVIEW_STATUSES = ("SelectedA", "SelectedB", "SelectedBoth", "Custom")
 _DURATION_PATTERN = re.compile(
@@ -183,7 +187,7 @@ def generate_approved_brief(req: BriefRequest) -> BriefResponse:
     ctx = req.project_context
     replay_version = ctx.version
     if req.snapshot_version is not None:
-        snap = next((s for s in ctx.snapshots if s.version == req.snapshot_version), None)
+        snap = select_snapshot_for_version(ctx, req.snapshot_version)
         if snap is None:
             raise BriefReadyError(
                 code="SNAPSHOT_NOT_FOUND",

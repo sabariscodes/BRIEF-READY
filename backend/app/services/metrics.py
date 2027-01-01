@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from app.models.schemas import (
     AssumptionMeter,
     BQSBreakdown,
@@ -184,6 +186,40 @@ def compute_assumption_meter(context: SharedProjectContext) -> AssumptionMeter:
     )
 
 
+def _snapshot_belongs_to_context(
+    snapshot: VersionSnapshot, context: SharedProjectContext
+) -> bool:
+    if snapshot.project_id and snapshot.project_id != context.project_id:
+        return False
+    if not context.is_demo and snapshot.trigger_action == "SEED_DEMO_INIT":
+        return False
+    return True
+
+
+def _snapshot_timestamp(snapshot: VersionSnapshot) -> float:
+    try:
+        return datetime.fromisoformat(snapshot.timestamp.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return float("inf")
+
+
+def select_snapshot_for_version(
+    context: SharedProjectContext, version: int
+) -> VersionSnapshot | None:
+    """Pick the canonical historical snapshot for a version without mutating history."""
+    candidates = [
+        (index, snapshot)
+        for index, snapshot in enumerate(context.snapshots)
+        if snapshot.version == version and _snapshot_belongs_to_context(snapshot, context)
+    ]
+    if not candidates:
+        return None
+    return min(
+        candidates,
+        key=lambda pair: (_snapshot_timestamp(pair[1]), pair[0]),
+    )[1]
+
+
 def build_snapshot(
     context: SharedProjectContext,
     trigger_action: str,
@@ -193,6 +229,8 @@ def build_snapshot(
     bqs = compute_bqs(context)
     meter = compute_assumption_meter(context)
     return VersionSnapshot(
+        snapshot_id=f"SNAP-{context.project_id}-v{context.version}",
+        project_id=context.project_id,
         version=context.version,
         trigger_action=trigger_action,
         summary=summary,

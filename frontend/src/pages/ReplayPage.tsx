@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, History, Loader2 } from 'lucide-react';
 import { extractApiError, fetchApprovedBrief } from '../api/client';
@@ -10,6 +10,10 @@ import {
   RequirementStateBadge,
 } from '../components/StatusBadges';
 import type { BriefResponse } from '../types/briefready';
+import {
+  getTimelineSnapshotKey,
+  getTimelineSnapshots,
+} from '../utils/snapshotTimeline';
 
 function formatTriggerLabel(trigger: string): string {
   const labels: Record<string, string> = {
@@ -30,7 +34,10 @@ export const ReplayPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
 
-  const snapshots = activeProject?.snapshots ?? [];
+  const snapshots = useMemo(
+    () => (activeProject ? getTimelineSnapshots(activeProject) : []),
+    [activeProject]
+  );
   const activeVer =
     selectedVer && snapshots.some((s) => s.version === selectedVer)
       ? selectedVer
@@ -105,7 +112,7 @@ export const ReplayPage: React.FC = () => {
             </h3>
             {[...snapshots].reverse().map((s) => (
               <button
-                key={s.version}
+                key={getTimelineSnapshotKey(s)}
                 type="button"
                 onClick={() => setSelectedVer(s.version)}
                 className={`w-full text-left rounded-lg border p-3 transition-colors ${
