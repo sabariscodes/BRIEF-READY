@@ -6,6 +6,7 @@ import type {
   SharedProjectContext,
 } from '../types/briefready';
 import { fetchApprovedBrief, fetchHealth } from '../api/client';
+import { HEALTH_POLL_INTERVAL_MS } from '../utils/healthStatus';
 import {
   deleteProjectSnapshotsFromIndexedDB,
   loadActiveProjectId,
@@ -79,6 +80,19 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   useEffect(() => {
     void refreshHealth();
+    const intervalId = window.setInterval(() => {
+      void refreshHealth();
+    }, HEALTH_POLL_INTERVAL_MS);
+    const refreshNow = () => {
+      void refreshHealth();
+    };
+    window.addEventListener('online', refreshNow);
+    window.addEventListener('focus', refreshNow);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('online', refreshNow);
+      window.removeEventListener('focus', refreshNow);
+    };
   }, [refreshHealth]);
 
   useEffect(() => {

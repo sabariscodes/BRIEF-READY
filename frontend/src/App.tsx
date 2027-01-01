@@ -13,6 +13,7 @@ import { ScopeDiffPage } from './pages/ScopeDiffPage';
 import { ReplayPage } from './pages/ReplayPage';
 import { BriefPage } from './pages/BriefPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { TutorialPage } from './pages/TutorialPage';
 
 export const AppRoutes: React.FC = () => (
   <AppShell>
@@ -28,6 +29,7 @@ export const AppRoutes: React.FC = () => (
       <Route path="/replay" element={<ReplayPage />} />
       <Route path="/brief" element={<BriefPage />} />
       <Route path="/settings" element={<SettingsPage />} />
+      <Route path="/tutorial" element={<TutorialPage />} />
     </Routes>
   </AppShell>
 );
