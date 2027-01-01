@@ -6,6 +6,8 @@
 
 BriefReady is an AI-powered requirement intelligence and decision-support platform designed for pre-contract and pre-development alignment. It identifies confirmed, unclear, missing, and conflicting statements in client requests, generates side-by-side **Two Readings** with graph-computed scope consequences, ranks ambiguities with deterministic priority `P = 0.6B + 0.4D`, guards approved decisions behind **Conflict Cards**, and governs changes through **Scope-as-a-Pull-Request** diffs and **Decision Replay**.
 
+**Live Production URL:** https://briefready-six-sigma.vercel.app
+
 ---
 
 ## Architecture & Docs
@@ -47,3 +49,17 @@ BriefReady is an AI-powered requirement intelligence and decision-support platfo
    npm test
    npm run build
    ```
+
+---
+
+## Production Deployment (Vercel — Same-Origin SPA + FastAPI)
+
+BriefReady deploys both the React/Vite frontend (`frontend/dist`) and FastAPI backend (`api/index.py` → `backend/app/main.py`) in a single Vercel project via `vercel.json`:
+
+1. **Connect Repository:** Import `sabariscodes/BRIEF-READY` in Vercel (Root Directory: `.`).
+2. **Configure Backend-Only Environment Variables** in **Vercel Dashboard → Project Settings → Environment Variables** (Production & Preview):
+   - `LLM_PROVIDER=auto` (uses Groq if `GROQ_API_KEY` is set, with Gemini fallback if `GEMINI_API_KEY` is also set)
+   - `GROQ_API_KEY` (required for Groq)
+   - `GEMINI_API_KEY` (recommended for Gemini 2.5 Flash & automatic Groq-to-Gemini failover)
+3. **Deploy:** Vercel runs `cd frontend && npm install && npm run build`, serves `frontend/dist` for all SPA routes, and routes `/api/*` to `api/index.py` (`maxDuration: 60s`).
+4. **Verify:** Check `GET https://briefready-six-sigma.vercel.app/api/v1/health` returns `200 OK`.
