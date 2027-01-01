@@ -6,6 +6,7 @@ import {
   FileCheck2,
   GitCompare,
   GitPullRequest,
+  GraduationCap,
   History,
   LayoutDashboard,
   Menu,
@@ -14,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useProjectStore } from '../context/ProjectContext';
+import { getAiProviderLabel, isServerOnline } from '../utils/healthStatus';
 
 interface SubTabItem {
   to: string;
@@ -36,15 +38,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const openConflicts =
     activeProject?.conflicts.filter((c) => c.status === 'Open').length ?? 0;
-  const aiConfigured = Boolean(health?.llm_configured ?? health?.gemini_configured);
-  const aiProviderText = aiConfigured
-    ? health?.llm_provider === 'groq'
-      ? 'Groq'
-      : 'Gemini'
-    : 'Not Set';
+  const serverOnline = isServerOnline(health);
+  const aiProviderText = getAiProviderLabel(health);
 
-  // 6 workflow-aligned tabs matching the Round 1 proposal (Slides 8, 11, 12).
-  // Sub-routes stay live via contextual sub-tabs so links and bookmarks keep working.
+  // 6 workflow-aligned tabs matching the Round 1 proposal (Slides 8, 11, 12),
+  // plus the Tutorial tab. Sub-routes stay live via contextual sub-tabs so links
+  // and bookmarks keep working.
   const navItems: NavGroupItem[] = [
     {
       to: '/',
@@ -99,6 +98,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       label: 'Approved Brief',
       icon: <FileCheck2 className="w-4 h-4" />,
       paths: ['/brief'],
+    },
+    {
+      to: '/tutorial',
+      label: 'Tutorial',
+      icon: <GraduationCap className="w-4 h-4" />,
+      paths: ['/tutorial'],
     },
   ];
 
@@ -240,7 +245,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-2 text-slate-400">
               <span
-                className={`h-2 w-2 shrink-0 rounded-full ${health ? 'bg-emerald-400' : 'bg-amber-400'}`}
+                className={`h-2 w-2 shrink-0 rounded-full ${serverOnline ? 'bg-emerald-400' : 'bg-amber-400'}`}
                 aria-hidden="true"
               />
               <Activity className="h-3.5 w-3.5" />
@@ -248,17 +253,19 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </span>
             <span
               className={
-                health ? 'font-semibold text-emerald-400' : 'font-semibold text-amber-400'
+                serverOnline
+                  ? 'font-semibold text-emerald-400'
+                  : 'font-semibold text-amber-400'
               }
             >
-              {health ? 'Online' : 'Offline'}
+              {serverOnline ? 'Online' : 'Offline'}
             </span>
           </div>
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-2 text-slate-400">
               <span
                 className={`h-2 w-2 shrink-0 rounded-full ${
-                  aiConfigured ? 'bg-emerald-400' : 'bg-amber-400'
+                  aiProviderText !== 'Not Set' ? 'bg-emerald-400' : 'bg-amber-400'
                 }`}
                 aria-hidden="true"
               />
@@ -267,7 +274,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </span>
             <span
               className={
-                aiConfigured
+                aiProviderText !== 'Not Set'
                   ? 'font-semibold text-emerald-400'
                   : 'font-semibold text-amber-400'
               }

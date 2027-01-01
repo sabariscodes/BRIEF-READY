@@ -119,7 +119,11 @@ describe('BriefReady Frontend Application', () => {
     const user = userEvent.setup();
     renderApp('/');
     const primaryNav = screen.getByRole('navigation', { name: /Primary Navigation/i });
-    expect(within(primaryNav).getAllByRole('link')).toHaveLength(6);
+    expect(within(primaryNav).getAllByRole('link')).toHaveLength(7);
+    expect(within(primaryNav).getByRole('link', { name: /Tutorial/i })).toHaveAttribute(
+      'href',
+      '/tutorial'
+    );
     expect(screen.getByText(/Project Decision Dashboard/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /Load Seed Demo Project \(Demo Data\)/i }));

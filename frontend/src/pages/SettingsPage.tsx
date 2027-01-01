@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { RefreshCw, Settings, Trash2 } from 'lucide-react';
 import { useProjectStore } from '../context/ProjectContext';
+import { isAiProviderConfigured, isServerOnline } from '../utils/healthStatus';
 
 export const SettingsPage: React.FC = () => {
   const {
@@ -55,13 +56,13 @@ export const SettingsPage: React.FC = () => {
           <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
             <div className="text-slate-500">Server</div>
             <div className="font-bold text-slate-900 mt-0.5">
-              {health ? 'Online' : 'Offline'}
+              {isServerOnline(health) ? 'Online' : 'Offline'}
             </div>
           </div>
           <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
             <div className="text-slate-500">AI Provider</div>
             <div className="font-bold text-slate-900 mt-0.5">
-              {(health?.llm_configured ?? health?.gemini_configured)
+              {isAiProviderConfigured(health)
                 ? health?.llm_provider === 'groq'
                   ? 'Groq Connected'
                   : 'Gemini Connected'
