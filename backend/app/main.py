@@ -51,7 +51,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def request_context_and_rate_limit(request: Request, call_next):
         req_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())[:8]
         start = time.perf_counter()
-        client_host = request.client.host if request.client else "unknown"
+        forwarded_for = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        client_host = forwarded_for or (request.client.host if request.client else "unknown")
         try:
             if request.url.path.startswith("/api/v1/") and request.url.path != "/api/v1/health":
                 rate_limiter.check(client_host)
@@ -66,10 +67,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "details": exc.details,
                     }
                 },
-                headers={"X-Request-ID": req_id},
+                headers={
+                    "X-Request-ID": req_id,
+                    "X-Content-Type-Options": "nosniff",
+                    "X-Frame-Options": "DENY",
+                    "Referrer-Policy": "strict-origin-when-cross-origin",
+                    "Cache-Control": "no-store",
+                },
             )
         elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
         response.headers["X-Request-ID"] = req_id
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Cache-Control"] = "no-store"
         logger.info(
             "%s %s -> %s (%.2fms)",
             request.method,

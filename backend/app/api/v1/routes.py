@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+from typing import Any
 from fastapi import APIRouter, Depends
 
 from app.core.config import Settings, get_settings
@@ -18,6 +20,7 @@ from app.models.schemas import (
     ReadingsResponse,
     ReconcileRequest,
     ReconcileResponse,
+    RequirementNode,
     ValidateRequest,
     ValidateResponse,
 )
@@ -29,9 +32,57 @@ from app.services.m5_diff_gate import run_m5_diff_gate
 from app.services.validation import validate_project_context
 
 router = APIRouter(prefix="/api/v1", tags=["briefready-v1"])
+logger = logging.getLogger("briefready.llm_router")
+
+
+class FallbackLLMClient:
+    """Try primary LLM provider and fail over to secondary provider on upstream errors."""
+
+    def __init__(self, primary: LLMClientProtocol, secondary: LLMClientProtocol) -> None:
+        self.primary = primary
+        self.secondary = secondary
+        self.provider_name = primary.provider_name
+
+    async def _call_with_fallback(self, method_name: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        try:
+            self.provider_name = self.primary.provider_name
+            return await getattr(self.primary, method_name)(*args, **kwargs)
+        except BriefReadyError as exc:
+            if exc.status_code not in (502, 503, 504):
+                raise
+            logger.warning(
+                "Primary LLM provider %s failed (%s); falling back to %s.",
+                self.primary.provider_name,
+                exc.code,
+                self.secondary.provider_name,
+            )
+            self.provider_name = self.secondary.provider_name
+            return await getattr(self.secondary, method_name)(*args, **kwargs)
+
+    async def extract_requirements(self, raw_text: str) -> dict[str, Any]:
+        return await self._call_with_fallback("extract_requirements", raw_text)
+
+    async def generate_two_readings(
+        self, requirement: RequirementNode, all_requirements: list[RequirementNode]
+    ) -> dict[str, Any]:
+        return await self._call_with_fallback("generate_two_readings", requirement, all_requirements)
+
+    async def reconcile_reply(
+        self,
+        reply_text: str,
+        existing_requirements: list[RequirementNode],
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        return await self._call_with_fallback("reconcile_reply", reply_text, existing_requirements, **kwargs)
 
 
 def get_llm_client(settings: Settings = Depends(get_settings)) -> LLMClientProtocol:
+    mode = settings.llm_provider.strip().lower()
+    if mode == "auto" and settings.groq_configured and settings.gemini_configured:
+        return FallbackLLMClient(
+            primary=GroqClient(settings=settings),
+            secondary=GeminiClient(settings=settings),
+        )
     if settings.active_llm_provider == "groq":
         return GroqClient(settings=settings)
     return GeminiClient(settings=settings)

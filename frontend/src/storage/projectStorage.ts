@@ -82,3 +82,23 @@ export async function persistSnapshotsToIndexedDB(
     // IndexedDB is optional/fallback-safe (e.g. jsdom test environment)
   }
 }
+
+export async function deleteProjectSnapshotsFromIndexedDB(projectId: string): Promise<void> {
+  try {
+    const db = await openSnapshotDb();
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    const store = tx.objectStore(IDB_STORE);
+    const req = store.getAllKeys();
+    req.onsuccess = () => {
+      for (const key of req.result) {
+        if (typeof key === 'string' && key.startsWith(`${projectId}::`)) {
+          store.delete(key);
+        }
+      }
+      db.close();
+    };
+    req.onerror = () => db.close();
+  } catch {
+    // IndexedDB is optional/fallback-safe
+  }
+}

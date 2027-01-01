@@ -62,6 +62,7 @@ class GroqClient:
         payload = {
             "model": self.settings.groq_model,
             "temperature": 0.15,
+            "max_tokens": 4096,
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": system_prompt},

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { RefreshCw, Settings, Trash2 } from 'lucide-react';
 import { useProjectStore } from '../context/ProjectContext';
 
@@ -14,6 +14,12 @@ export const SettingsPage: React.FC = () => {
   const [nameDraft, setNameDraft] = useState(activeProject?.name || '');
   const [clientDraft, setClientDraft] = useState(activeProject?.client_name || '');
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNameDraft(activeProject?.name || '');
+    setClientDraft(activeProject?.client_name || '');
+    setSavedMsg(null);
+  }, [activeProject?.project_id, activeProject?.name, activeProject?.client_name]);
 
   const handleSaveMeta = (e: React.FormEvent) => {
     e.preventDefault();

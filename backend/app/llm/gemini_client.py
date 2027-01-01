@@ -117,6 +117,7 @@ class GeminiClient:
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": {
                 "temperature": 0.15,
+                "maxOutputTokens": 4096,
                 "responseMimeType": "application/json",
             },
         }

@@ -7,6 +7,7 @@ import type {
 } from '../types/briefready';
 import { fetchApprovedBrief, fetchHealth } from '../api/client';
 import {
+  deleteProjectSnapshotsFromIndexedDB,
   loadActiveProjectId,
   loadProjectsFromLocalStorage,
   persistSnapshotsToIndexedDB,
@@ -90,12 +91,12 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return exists ? prev.map((p) => (p.project_id === ctx.project_id ? ctx : p)) : [ctx, ...prev];
     });
     setActiveId(ctx.project_id);
-    void persistSnapshotsToIndexedDB(ctx.project_id, ctx.snapshots);
   }, []);
 
   const deleteProject = useCallback((id: string) => {
     setProjects((prev) => prev.filter((p) => p.project_id !== id));
     setActiveId((cur) => (cur === id ? null : cur));
+    void deleteProjectSnapshotsFromIndexedDB(id);
   }, []);
 
   const loadSeedDemo = useCallback(() => {
@@ -112,19 +113,33 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return demo;
   }, [upsertProject]);
 
-  const value: ProjectStoreValue = {
-    projects,
-    activeProject,
-    health,
-    bqs,
-    assumptionMeter,
-    setActiveProjectId: setActiveId,
-    upsertProject,
-    deleteProject,
-    loadSeedDemo,
-    refreshHealth,
-    refreshMetrics,
-  };
+  const value: ProjectStoreValue = useMemo(
+    () => ({
+      projects,
+      activeProject,
+      health,
+      bqs,
+      assumptionMeter,
+      setActiveProjectId: setActiveId,
+      upsertProject,
+      deleteProject,
+      loadSeedDemo,
+      refreshHealth,
+      refreshMetrics,
+    }),
+    [
+      projects,
+      activeProject,
+      health,
+      bqs,
+      assumptionMeter,
+      upsertProject,
+      deleteProject,
+      loadSeedDemo,
+      refreshHealth,
+      refreshMetrics,
+    ]
+  );
 
   return <ProjectStoreContext.Provider value={value}>{children}</ProjectStoreContext.Provider>;
 };
