@@ -104,19 +104,38 @@ export const BqsPanelCard: React.FC<{ bqs: BQSBreakdown | null }> = ({ bqs }) =>
   }
   return (
     <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-50 border border-blue-100">
-            <BarChart3 className="w-4 h-4 text-blue-700" />
-          </span>
-          <div className="min-w-0">
-            <h3 className="text-sm font-semibold text-slate-900">Brief Quality Score</h3>
-            <p className="text-xs text-slate-500">Completeness &amp; quote check</p>
-          </div>
-        </div>
-        <span className="shrink-0 whitespace-nowrap text-2xl font-bold tracking-tight text-blue-700 tabular-nums">
-          {bqs.total_score} / 100
+      <div className="flex items-center gap-3 min-w-0">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-50 border border-blue-100">
+          <BarChart3 className="w-4 h-4 text-blue-700" />
         </span>
+        <div className="min-w-0">
+          <h3 className="text-sm font-semibold text-slate-900">Brief Quality Score</h3>
+          <p className="text-xs text-slate-500">Completeness &amp; evidence traceability</p>
+        </div>
+      </div>
+
+      <div className="space-y-2 rounded-lg border border-blue-100 bg-blue-50/60 px-4 py-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-blue-900/80">
+            Overall score
+          </span>
+          <span className="shrink-0 whitespace-nowrap text-3xl font-bold leading-none tracking-tight text-blue-700 tabular-nums">
+            {bqs.total_score} / 100
+          </span>
+        </div>
+        <div
+          className="h-2 w-full overflow-hidden rounded-full bg-white/80"
+          role="progressbar"
+          aria-label="Brief Quality Score"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={bqs.total_score}
+        >
+          <div
+            className="h-full rounded-full bg-blue-600"
+            style={{ width: `${bqs.total_score}%` }}
+          />
+        </div>
       </div>
 
       <div className="space-y-3">
@@ -136,13 +155,18 @@ export const BqsPanelCard: React.FC<{ bqs: BQSBreakdown | null }> = ({ bqs }) =>
                 style={{ width: `${comp.raw_score}%` }}
               />
             </div>
-            <div className="text-[11px] text-slate-500">{comp.detail}</div>
+            <div className="flex items-start justify-between gap-3 text-[11px] text-slate-500">
+              <span>{comp.detail}</span>
+              <span className="shrink-0 font-medium text-slate-600 tabular-nums">
+                {comp.raw_score}%
+              </span>
+            </div>
           </div>
         ))}
       </div>
 
-      <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
-        <Info className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+      <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-900">
+        <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
         <span>{bqs.guardrail_note}</span>
       </div>
     </div>

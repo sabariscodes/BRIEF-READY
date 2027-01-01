@@ -1,13 +1,124 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Copy, Download, FileCheck2, Loader2, Save } from 'lucide-react';
+import {
+  Building2,
+  Check,
+  ChevronDown,
+  ClipboardList,
+  Copy,
+  Download,
+  FolderKanban,
+  History,
+  Loader2,
+  Save,
+} from 'lucide-react';
 import { extractApiError, fetchApprovedBrief } from '../api/client';
 import { useProjectStore } from '../context/ProjectContext';
 import { BqsPanelCard } from '../components/MetricPanels';
-import { EmptyProjectBanner, ErrorAlert } from '../components/StatusBadges';
-import type { BriefResponse, InterpretationRecord } from '../types/briefready';
+import {
+  ApprovalStatusBadge,
+  EmptyProjectBanner,
+  ErrorAlert,
+  QuoteVerifiedBadge,
+  RequirementStateBadge,
+} from '../components/StatusBadges';
+import type {
+  BriefResponse,
+  InterpretationRecord,
+  RequirementNode,
+  RequirementState,
+  SharedProjectContext,
+} from '../types/briefready';
 import { evaluateInterpretationContext } from '../utils/decisionContext';
 import type { InterpretationContextStatus } from '../utils/decisionContext';
+
+const KNOWN_REQUIREMENT_STATES: readonly RequirementState[] = [
+  'Confirmed',
+  'Unclear',
+  'Missing',
+  'Conflict',
+];
+
+const isRequirementState = (value: string): value is RequirementState =>
+  (KNOWN_REQUIREMENT_STATES as readonly string[]).includes(value);
+
+const formatDecisionTime = (timestamp: string): string => {
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return timestamp;
+  return date.toLocaleString();
+};
+
+interface UnresolvedItemView {
+  key: string;
+  itemId: string;
+  title: string;
+  state: string;
+  reason: string;
+  sourceQuote: string;
+  approvalStatus: string | null;
+  affectedRequirementIds: string[];
+}
+
+const buildUnresolvedItemViews = (
+  questions: Array<Record<string, unknown>>,
+  requirements: RequirementNode[],
+  project: SharedProjectContext
+): UnresolvedItemView[] => {
+  const requirementById = new Map(requirements.map((r) => [r.requirement_id, r]));
+  const conflictById = new Map(project.conflicts.map((c) => [c.conflict_id, c]));
+
+  return questions.map((uq, index) => {
+    const requirementId = typeof uq.requirement_id === 'string' ? uq.requirement_id : null;
+    const conflictId = typeof uq.conflict_id === 'string' ? uq.conflict_id : null;
+    const affectedRequirementIds = Array.isArray(uq.affected_requirement_ids)
+      ? uq.affected_requirement_ids.filter((id): id is string => typeof id === 'string')
+      : conflictId
+        ? conflictById.get(conflictId)?.affected_requirement_ids ?? []
+        : [];
+    const linkedRequirement = requirementId
+      ? requirementById.get(requirementId)
+      : affectedRequirementIds.length > 0
+        ? requirementById.get(affectedRequirementIds[0])
+        : undefined;
+    const affectedTitles = affectedRequirementIds
+      .map((id) => requirementById.get(id)?.title)
+      .filter((title): title is string => Boolean(title));
+    const explicitTitle =
+      typeof uq.title === 'string' && uq.title.trim().length > 0 ? uq.title : '';
+    const title = explicitTitle || linkedRequirement?.title || affectedTitles.join(' · ');
+    const quoteCandidates = [
+      linkedRequirement?.source_quote,
+      ...affectedRequirementIds.map((id) => requirementById.get(id)?.source_quote),
+    ];
+    const sourceQuote = quoteCandidates.find((quote): quote is string => Boolean(quote)) ?? '';
+
+    return {
+      key: `${requirementId ?? conflictId ?? 'unresolved'}-${index}`,
+      itemId: requirementId ?? conflictId ?? 'Unresolved',
+      title,
+      state: typeof uq.state === 'string' && uq.state.length > 0 ? uq.state : 'Unresolved',
+      reason: typeof uq.reason === 'string' ? uq.reason : '',
+      sourceQuote,
+      approvalStatus: typeof uq.approval_status === 'string' ? uq.approval_status : null,
+      affectedRequirementIds,
+    };
+  });
+};
+
+const unresolvedGroupMeta = (
+  state: string
+): { label: string; accent: string; dot: string } => {
+  if (state === 'Unclear') {
+    return { label: 'Unclear', accent: 'border-l-amber-400', dot: 'bg-amber-400' };
+  }
+  if (state === 'Missing') {
+    return { label: 'Missing', accent: 'border-l-slate-400', dot: 'bg-slate-400' };
+  }
+  if (state === 'Conflict') {
+    return { label: 'Conflict', accent: 'border-l-red-400', dot: 'bg-red-400' };
+  }
+  return { label: 'Other Pending', accent: 'border-l-blue-400', dot: 'bg-blue-400' };
+};
 
 export const BriefPage: React.FC = () => {
   const { activeProject, upsertProject, loadSeedDemo } = useProjectStore();
@@ -157,88 +268,258 @@ export const BriefPage: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
+  const approvedCount = data?.brief.confirmed_requirements.length ?? 0;
+  const unresolvedCount = data?.brief.unresolved_questions.length ?? 0;
+  const totalRequirementCount = Math.max(activeProject.requirements.length, approvedCount);
+  const approvalProgressPct =
+    totalRequirementCount > 0 ? Math.round((approvedCount / totalRequirementCount) * 100) : 0;
+  const requirementById = new Map(activeProject.requirements.map((r) => [r.requirement_id, r]));
+
+  const unresolvedItems = data
+    ? buildUnresolvedItemViews(
+        data.brief.unresolved_questions,
+        activeProject.requirements,
+        activeProject
+      )
+    : [];
+  const unresolvedStateOrder = ['Unclear', 'Missing', 'Conflict'];
+  const unresolvedGroups = [
+    ...unresolvedStateOrder.map((state) => ({
+      state,
+      items: unresolvedItems.filter((item) => item.state === state),
+    })),
+    {
+      state: 'Other',
+      items: unresolvedItems.filter((item) => !unresolvedStateOrder.includes(item.state)),
+    },
+  ];
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Approved Project Brief</h1>
-          <p className="text-sm text-slate-600">
-            Approved requirements and decisions only.
-          </p>
-        </div>
-        {data && (
-          <div className="flex flex-wrap gap-2">
-            <Link
-              to="/replay"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              ← Decision Replay
-            </Link>
-            <button
-              type="button"
-              onClick={handleCopy}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50"
-            >
-              <Copy className="w-3.5 h-3.5" />
-              <span>{copied ? 'Copied' : 'Copy'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleDownload}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Download (.md)</span>
-            </button>
+      <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="space-y-4 p-5 sm:p-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 space-y-1.5">
+              <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+                Approved Project Brief
+              </h1>
+              <p className="text-sm text-slate-600">
+                Approved requirements and decisions only.
+              </p>
+            </div>
+            {data && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  to="/replay"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-sm transition-colors hover:border-slate-400 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+                >
+                  <History className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Decision Replay</span>
+                </Link>
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 shadow-sm transition-colors hover:border-slate-400 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+                >
+                  {copied ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-slate-500" />
+                  )}
+                  <span aria-live="polite">{copied ? 'Copied' : 'Copy'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownload}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download (.md)</span>
+                </button>
+              </div>
+            )}
           </div>
-        )}
-      </div>
+
+          {data && (
+            <div className="space-y-3 border-t border-slate-100 pt-4">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                <span className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1 font-medium text-slate-700 shadow-sm">
+                  <FolderKanban className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+                  <span className="truncate">{data.brief.project_name}</span>
+                </span>
+                {data.brief.client_name && (
+                  <span className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1 text-slate-600 shadow-sm">
+                    <Building2 className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+                    <span className="truncate">{data.brief.client_name}</span>
+                  </span>
+                )}
+                <span className="inline-flex items-center rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] font-semibold text-slate-700 shadow-sm">
+                  v{data.brief.version}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                    <span className="text-xs font-medium text-slate-600">Approval progress</span>
+                    <span className="text-xs font-semibold text-slate-900 tabular-nums">
+                      {approvedCount} of {totalRequirementCount} requirements approved ·{' '}
+                      {approvalProgressPct}%
+                    </span>
+                  </div>
+                  <div
+                    className="h-2 w-full overflow-hidden rounded-full bg-slate-200"
+                    role="progressbar"
+                    aria-label="Approval progress"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={approvalProgressPct}
+                  >
+                    <div
+                      className="h-full rounded-full bg-blue-600"
+                      style={{ width: `${approvalProgressPct}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/60 px-4 py-3">
+                  <div>
+                    <div className="text-xs font-medium text-amber-900">
+                      Unresolved requirements
+                    </div>
+                    <div className="text-[11px] text-amber-800/80">Outside confirmed scope</div>
+                  </div>
+                  <span className="text-2xl font-bold leading-none tracking-tight text-amber-800 tabular-nums">
+                    {unresolvedCount}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
 
       <ErrorAlert error={error} />
 
       {loading && !data ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-6 flex items-center gap-2 text-sm text-slate-600">
+        <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600 shadow-sm">
           <Loader2 className="w-4 h-4 animate-spin" /> Generating approved project brief...
         </div>
       ) : (
         data && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="lg:col-span-2 space-y-5">
-              {/* Editable Overview */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-                    <FileCheck2 className="w-4 h-4 text-blue-700" />
-                    <span>Project Overview (v{data.brief.version})</span>
-                  </h3>
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+            <div className="min-w-0 space-y-5 lg:col-span-2">
+              <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold text-slate-900">Project Overview</h3>
+                    <p className="text-xs text-slate-500">
+                      Version v{data.brief.version} scope summary
+                    </p>
+                  </div>
                   <button
                     type="button"
                     onClick={handleSaveOverview}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
                   >
                     <Save className="w-3.5 h-3.5" /> Save Overview
                   </button>
                 </div>
-                <textarea
-                  rows={3}
-                  value={overviewDraft}
-                  onChange={(e) => setOverviewDraft(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                />
-              </div>
 
-              {/* Confirmed & Approved Scope */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                  <div className="min-w-0 rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      Project
+                    </div>
+                    <div className="mt-0.5 break-words text-xs font-semibold text-slate-800">
+                      {data.brief.project_name}
+                    </div>
+                  </div>
+                  <div className="min-w-0 rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      Client
+                    </div>
+                    <div className="mt-0.5 break-words text-xs font-semibold text-slate-800">
+                      {data.brief.client_name || '—'}
+                    </div>
+                  </div>
+                  <div className="min-w-0 rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      Version
+                    </div>
+                    <div className="mt-0.5 text-xs font-semibold text-slate-800">
+                      v{data.brief.version}
+                    </div>
+                  </div>
+                  <div className="min-w-0 rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      Human-approved requirements
+                    </div>
+                    <div className="mt-0.5 text-lg font-bold leading-none text-slate-900 tabular-nums">
+                      {approvedCount}
+                    </div>
+                  </div>
+                  <div className="min-w-0 rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      Unresolved questions
+                    </div>
+                    <div className="mt-0.5 text-lg font-bold leading-none text-amber-700 tabular-nums">
+                      {unresolvedCount}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="brief-overview-editor"
+                    className="block text-xs font-medium text-slate-600"
+                  >
+                    Overview description
+                  </label>
+                  <textarea
+                    id="brief-overview-editor"
+                    rows={4}
+                    value={overviewDraft}
+                    onChange={(e) => setOverviewDraft(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm leading-relaxed text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              </section>
+
+              <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Confirmed &amp; Human-Approved Scope ({data.brief.confirmed_requirements.length})
+                  Confirmed &amp; Human-Approved Scope (
+                  {data.brief.confirmed_requirements.length})
                 </h3>
+                <p className="text-xs text-slate-500">
+                  Only requirements with explicit human approval appear here. Unresolved items are
+                  tracked separately below.
+                </p>
                 {data.brief.confirmed_requirements.length === 0 ? (
-                  <p className="text-sm text-slate-500">
-                    No requirements have been approved yet. Use Two Readings or Scope Diff &amp;
-                    Approval Gate to approve items.
-                  </p>
+                  <div className="space-y-3 rounded-lg border border-dashed border-slate-300 bg-slate-50/60 px-4 py-6 text-center">
+                    <p className="text-sm font-medium text-slate-700">
+                      No approved requirements yet
+                    </p>
+                    <p className="mx-auto max-w-md text-xs text-slate-500">
+                      Requirements must be approved through the existing Two Readings or Scope Diff
+                      &amp; Approval workflow before they appear in confirmed scope.
+                    </p>
+                    <div className="flex flex-wrap justify-center gap-2">
+                      <Link
+                        to="/readings"
+                        className="inline-flex items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+                      >
+                        Two Readings
+                      </Link>
+                      <Link
+                        to="/diff"
+                        className="inline-flex items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+                      >
+                        Scope Diff &amp; Approval
+                      </Link>
+                    </div>
+                  </div>
                 ) : (
-                  <div className="space-y-2.5">
+                  <div className="space-y-4">
                     {data.brief.confirmed_requirements.map((r) => {
                       const approvedInterp = approvedInterpretations.find(
                         (interp) => interp.requirement_id === r.requirement_id
@@ -252,86 +533,239 @@ export const BriefPage: React.FC = () => {
                           )
                         : null;
                       return (
-                        <div
+                        <article
                           key={r.requirement_id}
-                          className="rounded-lg border border-slate-200 p-3 text-sm"
+                          className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 shadow-sm"
                         >
-                          <div className="flex items-center gap-2 mb-1">
-                            <span className="font-mono text-xs font-bold text-blue-800">
-                              {r.requirement_id}
-                            </span>
-                            <span className="text-xs px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-                              {r.category}
-                            </span>
-                            <span className="font-semibold text-slate-900">{r.title}</span>
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="flex min-w-0 flex-wrap items-center gap-2">
+                              <span className="font-mono text-xs font-bold text-blue-800">
+                                {r.requirement_id}
+                              </span>
+                              <h4 className="break-words text-sm font-semibold text-slate-900">
+                                {r.title}
+                              </h4>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
+                                {r.category}
+                              </span>
+                              <ApprovalStatusBadge status={r.approval_status} />
+                            </div>
                           </div>
-                          <p className="text-xs text-slate-700">{r.description}</p>
-                          <div className="text-[11px] text-slate-500 mt-1">
-                            Source quote: "{r.source_quote}" • Verified:{' '}
-                            {r.quote_verified ? 'Yes' : 'No'}
+
+                          <p className="break-words text-sm leading-relaxed text-slate-700">
+                            {r.description}
+                          </p>
+
+                          <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                                Original evidence quote
+                              </span>
+                              <QuoteVerifiedBadge verified={r.quote_verified} state={r.state} />
+                            </div>
+                            {r.source_quote ? (
+                              <blockquote className="break-words text-xs text-slate-700">
+                                &quot;{r.source_quote}&quot;
+                              </blockquote>
+                            ) : (
+                              <p className="text-xs italic text-slate-500">
+                                No source quote recorded.
+                              </p>
+                            )}
                           </div>
+
+                          {r.depends_on.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                              <span className="font-medium text-slate-600">Depends on:</span>
+                              {r.depends_on.map((depId) => (
+                                <span
+                                  key={depId}
+                                  title={requirementById.get(depId)?.title}
+                                  className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700"
+                                >
+                                  {depId}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
                           {approvedInterp &&
                             contextStatus &&
-                            renderContextWarning(approvedInterp, contextStatus, 'mt-2')}
+                            renderContextWarning(approvedInterp, contextStatus)}
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                <div className="flex items-center gap-2">
+                  <ClipboardList className="w-4 h-4 text-blue-700" />
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Deliverables Checklist ({data.brief.deliverables_checklist.length})
+                  </h3>
+                </div>
+                {data.brief.deliverables_checklist.length === 0 ? (
+                  <p className="text-xs text-slate-500">No approved deliverables yet.</p>
+                ) : (
+                  <ul className="space-y-2">
+                    {data.brief.deliverables_checklist.map((item) => (
+                      <li key={item.requirement_id}>
+                        <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 px-3 py-2.5 text-sm transition-colors hover:bg-slate-50">
+                          <input
+                            type="checkbox"
+                            defaultChecked={false}
+                            className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-blue-600"
+                          />
+                          <span className="min-w-0 flex-1 space-y-0.5">
+                            <span className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-xs font-semibold text-blue-800">
+                                {item.requirement_id}
+                              </span>
+                              <span className="font-medium text-slate-800">{item.title}</span>
+                            </span>
+                            <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-600">
+                                {item.category}
+                              </span>
+                              <span>v{item.version}</span>
+                            </span>
+                          </span>
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                <div className="space-y-1">
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Open Questions — Not Yet Approved ({unresolvedItems.length})
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    These items are outside confirmed scope and must be clarified or approved before
+                    development.
+                  </p>
+                </div>
+                {unresolvedItems.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    No open questions — every requirement is approved and no conflicts are open.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {unresolvedGroups.map((group) => {
+                      if (group.items.length === 0) return null;
+                      const meta = unresolvedGroupMeta(group.state);
+                      return (
+                        <div
+                          key={group.state}
+                          className={`space-y-2 rounded-lg border border-l-4 border-slate-200 bg-slate-50/40 p-3 ${meta.accent}`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`h-2 w-2 rounded-full ${meta.dot}`}
+                              aria-hidden="true"
+                            />
+                            <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+                              {meta.label} ({group.items.length})
+                            </h4>
+                          </div>
+                          <ul className="space-y-2">
+                            {group.items.map((item) => (
+                              <li key={item.key} className="rounded-md border border-slate-200 bg-white">
+                                <details className="group">
+                                  <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 rounded-md px-3 py-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+                                    <span className="flex min-w-0 flex-wrap items-center gap-2">
+                                      <span className="font-mono text-[11px] font-bold text-blue-800">
+                                        {item.itemId}
+                                      </span>
+                                      {item.title && (
+                                        <span className="break-words font-medium text-slate-800">
+                                          {item.title}
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className="flex shrink-0 items-center gap-2">
+                                      {isRequirementState(item.state) ? (
+                                        <RequirementStateBadge state={item.state} />
+                                      ) : (
+                                        <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                                          {item.state}
+                                        </span>
+                                      )}
+                                      <ChevronDown
+                                        className="h-3.5 w-3.5 text-slate-400 group-open:rotate-180"
+                                        aria-hidden="true"
+                                      />
+                                    </span>
+                                  </summary>
+                                  <div className="space-y-2 border-t border-slate-100 px-3 py-2.5 text-xs text-slate-600">
+                                    {item.reason && (
+                                      <p className="break-words text-slate-700">
+                                        <span className="font-semibold text-slate-800">
+                                          Reason:{' '}
+                                        </span>
+                                        {item.reason}
+                                      </p>
+                                    )}
+                                    {item.affectedRequirementIds.length > 0 && (
+                                      <p className="break-words text-[11px] text-slate-500">
+                                        <span className="font-medium text-slate-600">
+                                          Affected requirements:{' '}
+                                        </span>
+                                        {item.affectedRequirementIds.join(', ')}
+                                      </p>
+                                    )}
+                                    {item.sourceQuote && (
+                                      <div className="rounded-md border-l-2 border-slate-200 bg-slate-50 px-2.5 py-2">
+                                        <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                                          Original evidence quote
+                                        </div>
+                                        <p className="break-words text-slate-600">
+                                          &quot;{item.sourceQuote}&quot;
+                                        </p>
+                                      </div>
+                                    )}
+                                    {item.approvalStatus && (
+                                      <p className="text-[11px] text-slate-500">
+                                        Approval status: {item.approvalStatus}
+                                      </p>
+                                    )}
+                                  </div>
+                                </details>
+                              </li>
+                            ))}
+                          </ul>
                         </div>
                       );
                     })}
                   </div>
                 )}
-              </div>
-
-              {/* Deliverables Checklist */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-                <h3 className="text-sm font-semibold text-slate-900">
-                  Deliverables Checklist ({data.brief.deliverables_checklist.length})
-                </h3>
-                {data.brief.deliverables_checklist.length === 0 ? (
-                  <p className="text-xs text-slate-500">No approved deliverables yet.</p>
-                ) : (
-                  <ul className="space-y-2 text-sm">
-                    {data.brief.deliverables_checklist.map((item) => (
-                      <li key={item.requirement_id} className="flex items-center gap-2 text-slate-800">
-                        <input type="checkbox" defaultChecked={false} className="rounded border-slate-300" />
-                        <span className="font-mono text-xs font-semibold">{item.requirement_id}</span>
-                        <span>{item.title}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              {/* Unresolved Questions Strictly Separated */}
-              <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-5 space-y-2">
-                <h3 className="text-sm font-semibold text-amber-900">
-                  Open Questions — Not Yet Approved ({data.brief.unresolved_questions.length})
-                </h3>
-                <p className="text-xs text-amber-800">Not confirmed scope.</p>
-                <ul className="list-disc pl-5 text-xs text-amber-900 space-y-1">
-                  {data.brief.unresolved_questions.map((uq, i) => (
-                    <li key={i}>
-                      <strong>{String(uq.requirement_id || uq.conflict_id)}</strong> [{String(uq.state)}]:{' '}
-                      {String(uq.reason)}
-                    </li>
-                  ))}
-                </ul>
-              </div>
+              </section>
             </div>
 
-            <div className="space-y-5">
+            <div className="min-w-0 space-y-5">
               <BqsPanelCard bqs={data.bqs} />
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <h3 className="text-sm font-semibold text-slate-900">
-                  Approved Interpretations &amp; Recorded Decisions
-                </h3>
+              <section className="space-y-5 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Approved Interpretations &amp; Recorded Decisions
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Human decisions, owners, and timestamps are preserved as recorded.
+                  </p>
+                </div>
 
-                <div className="space-y-2">
-                  <h4 className="text-xs font-semibold uppercase text-slate-500">
+                <div className="space-y-2.5">
+                  <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                     Approved Interpretations ({approvedInterpretations.length})
                   </h4>
                   {approvedInterpretations.length === 0 ? (
-                    <p className="text-xs text-slate-500">
-                      No approved interpretations yet.
-                    </p>
+                    <p className="text-xs text-slate-500">No approved interpretations yet.</p>
                   ) : (
                     approvedInterpretations.map((interp) => {
                       const contextStatus = evaluateInterpretationContext(
@@ -352,7 +786,7 @@ export const BriefPage: React.FC = () => {
                       return (
                         <div
                           key={interp.interpretation_id}
-                          className="rounded-lg border border-slate-200 p-3 text-xs space-y-1.5"
+                          className="space-y-1.5 rounded-lg border border-slate-200 p-3 text-xs"
                         >
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono text-xs font-bold text-blue-800">
@@ -361,12 +795,12 @@ export const BriefPage: React.FC = () => {
                             <span className="font-semibold text-slate-900">
                               {interp.reading_a.interpretation_title}
                             </span>
-                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px]">
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">
                               {interp.review_status}
                             </span>
                           </div>
                           {selectedReadings.map(([label, reading]) => (
-                            <div key={label} className="text-slate-700">
+                            <div key={label} className="break-words text-slate-700">
                               <strong>{label} (original wording preserved):</strong>{' '}
                               {reading.summary || reading.interpretation_title}
                             </div>
@@ -378,8 +812,8 @@ export const BriefPage: React.FC = () => {
                   )}
                 </div>
 
-                <div className="space-y-2">
-                  <h4 className="text-xs font-semibold uppercase text-slate-500">
+                <div className="space-y-2.5 border-t border-slate-100 pt-4">
+                  <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                     Approved Reading Decisions ({readingDecisions.length})
                   </h4>
                   {readingDecisions.length === 0 ? (
@@ -387,42 +821,71 @@ export const BriefPage: React.FC = () => {
                       No approved reading decisions recorded.
                     </p>
                   ) : (
-                    <ul className="space-y-2 text-xs text-slate-700">
+                    <div className="space-y-2">
                       {readingDecisions.map((d) => (
-                        <li key={d.decision_id} className="border-t border-slate-100 pt-2">
-                          <strong>{d.requirement_id}:</strong> {d.selected_option} — {d.rationale}{' '}
-                          <span className="text-slate-500">
-                            (Owner: {d.owner}
-                            {d.context_version ? `, context v${d.context_version}` : ''})
-                          </span>
-                        </li>
+                        <div
+                          key={d.decision_id}
+                          className="space-y-1.5 rounded-lg border border-slate-200 p-3 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-[11px] font-bold text-blue-800">
+                              {d.requirement_id}
+                            </span>
+                            <span className="font-medium text-slate-800">{d.selected_option}</span>
+                            {d.context_version ? (
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
+                                context v{d.context_version}
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="break-words text-slate-700">{d.rationale}</p>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                            <span>Owner: {d.owner}</span>
+                            <span>{formatDecisionTime(d.timestamp)}</span>
+                          </div>
+                        </div>
                       ))}
-                    </ul>
+                    </div>
                   )}
                 </div>
 
                 {conflictDecisions.length > 0 && (
-                  <div className="space-y-2">
-                    <h4 className="text-xs font-semibold uppercase text-slate-500">
+                  <div className="space-y-2.5 border-t border-slate-100 pt-4">
+                    <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                       Conflict Resolution Decisions ({conflictDecisions.length})
                     </h4>
-                    <ul className="space-y-2 text-xs text-slate-700">
+                    <div className="space-y-2">
                       {conflictDecisions.map((d) => (
-                        <li key={d.decision_id} className="border-t border-slate-100 pt-2">
-                          <strong>{d.conflict_id || d.requirement_id}:</strong>{' '}
-                          {d.resolution_choice || d.selected_option} — {d.rationale}{' '}
-                          <span className="text-slate-500">
-                            (Owner: {d.owner}
-                            {d.context_version ? `, context v${d.context_version}` : ''})
-                          </span>
-                        </li>
+                        <div
+                          key={d.decision_id}
+                          className="space-y-1.5 rounded-lg border border-slate-200 p-3 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-[11px] font-bold text-blue-800">
+                              {d.conflict_id || d.requirement_id}
+                            </span>
+                            <span className="font-medium text-slate-800">
+                              {d.resolution_choice || d.selected_option}
+                            </span>
+                            {d.context_version ? (
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
+                                context v{d.context_version}
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="break-words text-slate-700">{d.rationale}</p>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                            <span>Owner: {d.owner}</span>
+                            <span>{formatDecisionTime(d.timestamp)}</span>
+                          </div>
+                        </div>
                       ))}
-                    </ul>
+                    </div>
                   </div>
                 )}
 
-                <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 space-y-2">
-                  <h4 className="text-xs font-semibold uppercase text-amber-900">
+                <div className="space-y-2.5 rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+                  <h4 className="text-xs font-semibold uppercase tracking-wide text-amber-900">
                     Clarification Requests — Not Approved Interpretations (
                     {clarificationDecisions.length})
                   </h4>
@@ -434,19 +897,31 @@ export const BriefPage: React.FC = () => {
                       No clarification requests recorded.
                     </p>
                   ) : (
-                    <ul className="space-y-2 text-xs text-amber-950">
+                    <div className="space-y-2">
                       {clarificationDecisions.map((d) => (
-                        <li key={d.decision_id} className="border-t border-amber-200/70 pt-2">
-                          <strong>{d.requirement_id}:</strong> {d.selected_option} — {d.rationale}{' '}
-                          <span className="text-amber-900/80">
-                            (Owner: {d.owner}, {new Date(d.timestamp).toLocaleString()})
-                          </span>
-                        </li>
+                        <div
+                          key={d.decision_id}
+                          className="space-y-1.5 rounded-lg border border-amber-200/80 bg-white/80 p-3 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-[11px] font-bold text-amber-900">
+                              {d.requirement_id}
+                            </span>
+                            <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 font-semibold text-amber-900">
+                              {d.selected_option}
+                            </span>
+                          </div>
+                          <p className="break-words text-amber-950">{d.rationale}</p>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-amber-900/75">
+                            <span>Owner: {d.owner}</span>
+                            <span>{formatDecisionTime(d.timestamp)}</span>
+                          </div>
+                        </div>
                       ))}
-                    </ul>
+                    </div>
                   )}
                 </div>
-              </div>
+              </section>
             </div>
           </div>
         )
