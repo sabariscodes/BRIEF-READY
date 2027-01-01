@@ -221,6 +221,24 @@ async def run_m1_classification(
     for node in extracted_nodes:
         overlap = find_suppressing_overlap(node, duplicate_pool)
         if overlap is not None:
+            matched = next(
+                (r for r in duplicate_pool if r.requirement_id == overlap.duplicate_of),
+                None,
+            )
+            # Keep distinct Missing constraints/roles during initial intake (e.g. Missing
+            # 'Payment gateway provider' [constraint] vs Unclear 'Secure payments' [non_functional])
+            # while still suppressing exact duplicates and re-emitted Missing items on follow-up.
+            if (
+                existing_ctx is None
+                and node.state == "Missing"
+                and matched is not None
+                and matched.state != "Missing"
+                and node.category != matched.category
+                and overlap.kind != "exact"
+                and not overlap.same_source_quote
+            ):
+                overlap = None
+        if overlap is not None:
             suppressed_id_map[node.requirement_id] = overlap.duplicate_of
             matched = next(
                 (r for r in duplicate_pool if r.requirement_id == overlap.duplicate_of),

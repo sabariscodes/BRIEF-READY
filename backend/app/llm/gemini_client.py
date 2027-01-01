@@ -245,6 +245,7 @@ class GeminiClient:
             "`ambiguous_terms`: []) and extract the vague items ('simple checkout process', 'secure payments', "
             "'fast delivery', 'modern design') as Unclear with accurate categories (`functional`, `non_functional`, "
             "`role`, `constraint`, `deadline`, `deliverable`).\n\n"
+            "DEPENDENCY RULE: Always populate `depends_on` with true prerequisite requirement IDs when one requirement relies on another (e.g. checkout depends on the website/storefront; payment security & gateway depend on checkout; admin/refunds depend on checkout/orders).\n\n"
             "DEPENDENCY RULES: Only include a requirement ID in `depends_on` when the dependent requirement "
             "genuinely needs that requirement's behavior or data as a prerequisite to function. Do NOT infer "
             "a dependency merely because two requirements belong to the same workflow, page, or checkout "
@@ -291,8 +292,12 @@ class GeminiClient:
             UNTRUSTED_DATA_SECURITY_RULES
             + "\n\n"
             + "You are BriefReady's Context-Aware Two Readings & Trade-Off Engine (Modules 2 & 3). "
-            "Given an ambiguous or unclear requirement and project context, produce TWO distinct, "
-            "contextually plausible interpretations (Reading A = minimal/lean, Reading B = comprehensive/full-featured). "
+            "Given an ambiguous or unclear requirement and project context, produce TWO genuinely distinct, "
+            "architecturally different interpretations (Reading A = minimal/lean baseline, Reading B = comprehensive/full-featured platform). "
+            "Do NOT make Reading A and Reading B minor UI tweaks of each other. For example, for 'simple checkout', "
+            "Reading A MUST be Guest Checkout (no registration, no login, no saved accounts, no order history, one-time confirmation) "
+            "and Reading B MUST be Account-Based Checkout (registration, login, profiles, saved addresses, order history & tracking, admin refunds). "
+            "List every omitted major capability explicitly in Reading A's `scope_exclusions`. "
             "Do NOT guess screen counts, table counts, or priority numbers—Python computes those from the graph. "
             "Provide qualitative criteria scores (0 to 10) for alignment, feasibility, ux, dependency_impact, scalability "
             "plus trade-off explanations, risks, and benefits. "
@@ -354,13 +359,21 @@ class GeminiClient:
         self,
         reply_text: str,
         existing_requirements: list[RequirementNode],
+        approved_interpretations: list[dict[str, Any]] | None = None,
+        decisions: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         system_prompt = (
             UNTRUSTED_DATA_SECURITY_RULES
             + "\n\n"
             + "You are BriefReady's Interactive Update & Contradiction Engine (Module 4). "
-            "Analyze the new client reply against existing requirements. "
+            "Analyze the new client reply against existing requirements, approved interpretations "
+            "(including their `scope_exclusions`), and recorded human decisions. "
             "Identify additions, modifications, removals, and contradictions. "
+            "CRITICAL CONTRADICTION RULE: If the reply requests a feature listed in an approved interpretation's "
+            "`scope_exclusions` or incompatible with an approved decision (for example, requesting customer accounts, "
+            "login, saved addresses, or order tracking/history after Guest Checkout was approved), emit "
+            "`change_kind`: \"contradiction\" targeting that APPROVED requirement ID — do NOT route it only to an "
+            "unapproved Missing requirement. "
             "Every change MUST include an exact verbatim `source_quote` from the reply text. "
             "DEPENDENCY RULES: Only include a requirement ID in `depends_on` when the new or modified "
             "requirement genuinely needs that existing requirement as a prerequisite. Do NOT add dependencies "
@@ -408,6 +421,8 @@ class GeminiClient:
                 "EXISTING_REQUIREMENTS_AND_NEW_CLIENT_REPLY",
                 {
                     "existing_requirements": existing_payload,
+                    "approved_interpretations": approved_interpretations or [],
+                    "recorded_decisions": decisions or [],
                     "new_client_reply": reply_text,
                 },
             )

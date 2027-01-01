@@ -19,3 +19,9 @@ Thumbs.db
 
 # Command Code tooling
 .commandcode/
+
+# Local workspace skills
+.agents/skills/bug-hunter/
+
+# Local Bug Hunter audit artifacts
+.bug-hunter/

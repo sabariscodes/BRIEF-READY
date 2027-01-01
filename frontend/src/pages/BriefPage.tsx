@@ -647,6 +647,53 @@ export const BriefPage: React.FC = () => {
                 )}
               </section>
 
+              {(data.brief.confirmed_requirements.length > 0 || data.brief.dependencies.length > 0) && (
+                <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                  <h3 className="text-sm font-semibold text-slate-900">Scope Breakdown</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    {(
+                      [
+                        ['Functional', data.brief.functional_requirements],
+                        ['Non-Functional', data.brief.non_functional_requirements],
+                        ['User Roles', data.brief.user_roles],
+                        ['Constraints', data.brief.technical_constraints],
+                        ['Deadlines & Deliverables', data.brief.deadlines_and_deliverables],
+                      ] as const
+                    )
+                      .filter(([, list]) => list.length > 0)
+                      .map(([label, list]) => (
+                        <div key={label} className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 space-y-1">
+                          <div className="font-semibold text-slate-700">
+                            {label} ({list.length})
+                          </div>
+                          <ul className="space-y-0.5 text-slate-600">
+                            {list.map((item) => (
+                              <li key={item.requirement_id}>
+                                <span className="font-mono font-semibold text-slate-800">{item.requirement_id}</span>{' '}
+                                {item.title}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                  </div>
+                  {data.brief.dependencies.length > 0 && (
+                    <div className="pt-2 border-t border-slate-100 space-y-1 text-xs">
+                      <div className="font-semibold text-slate-700">Dependencies</div>
+                      <ul className="space-y-0.5 text-slate-600">
+                        {data.brief.dependencies.map((dep) => (
+                          <li key={dep.requirement_id}>
+                            <span className="font-mono font-semibold text-slate-800">{dep.requirement_id}</span>{' '}
+                            {dep.title} →{' '}
+                            <span className="font-mono text-slate-800">{dep.depends_on.join(', ')}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </section>
+              )}
+
               <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
                 <div className="flex items-center gap-2">
                   <ClipboardList className="w-4 h-4 text-blue-700" />

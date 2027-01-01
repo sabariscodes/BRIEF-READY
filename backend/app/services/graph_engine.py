@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
+import re
 from app.models.schemas import (
     ReadingOption,
     RequirementNode,
@@ -20,11 +21,40 @@ _HIGH_SCOPE_TERMS: tuple[tuple[tuple[str, ...], int, int], ...] = (
     (("admin", "dashboard", "inventory", "refund", "moderation", "analytics"), 2, 1),
     (("order tracking", "order history", "tracking", "history", "status"), 2, 1),
     (("saved address", "address", "addresses", "wishlist", "notifications"), 1, 1),
-    (("payment", "gateway", "stripe", "checkout", "billing", "invoice"), 1, 1),
-    (("catalog", "catalogue", "product", "search", "filter", "cart"), 2, 1),
-    (("guest", "one-time", "confirmation"), 1, 0),
+    (("payment", "gateway", "stripe", "checkout", "billing", "invoice"), 1, 0),
+    (("catalog", "catalogue", "product", "search", "filter"), 2, 1),
+    (("cart",), 1, 0),
     (("role", "permission", "rbac", "multi-tenant"), 1, 1),
 )
+
+
+def _positive_capability_corpus(parts: list[str]) -> str:
+    """Keep only affirmative capability clauses so negated exclusions don't inflate scope."""
+    kept: list[str] = []
+    for raw_part in parts:
+        if not raw_part:
+            continue
+        for sentence in re.split(r"[.;\n]+", raw_part):
+            trimmed = re.split(
+                r"\b(?:without|instead of|rather than|excludes?|excluding|except)\b",
+                sentence,
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )[0]
+            if not trimmed.strip():
+                continue
+            # Drop negated clauses inside a sentence (e.g. "no login or registration")
+            # while keeping affirmative words before "with no ..."
+            trimmed = re.split(
+                r"\bwith\s+no\b|\bno\s+(?:customer\s+)?(?:accounts?|login|registration|signup|order|saved|admin|auth)\b|\bzero\s+\w+",
+                trimmed,
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )[0]
+            if not trimmed.strip():
+                continue
+            kept.append(trimmed.strip())
+    return " ".join(kept).casefold()
 
 
 def validate_dependency_graph(requirements: list[RequirementNode]) -> list[ValidationIssue]:
@@ -193,31 +223,29 @@ def _deterministic_reading_footprint(
     downstream_count: int,
 ) -> tuple[int, int, int]:
     """Compute (screens, db_tables, dependency_edges) deterministically from graph + features."""
-    corpus = " ".join(
+    corpus = _positive_capability_corpus(
         [
             reading.interpretation_title,
             reading.summary,
             *reading.implied_functionality,
             *reading.scope_inclusions,
         ]
-    ).casefold()
+    )
 
     screens = max(1, req.implied_screens)
     tables = req.implied_tables
+    matched_any_heavy = False
 
     for keywords, scr_add, tbl_add in _HIGH_SCOPE_TERMS:
-        if any(kw in corpus for kw in keywords):
-            # Avoid double-counting guest negation phrases like "no login" or "no registration"
-            if keywords[0] == "auth" and any(
-                neg in corpus for neg in ("no login", "no registration", "without registering", "no customer registration", "zero auth")
-            ):
-                continue
+        if any(re.search(rf"\b{re.escape(kw)}\b", corpus) for kw in keywords):
             screens += scr_add
             tables += tbl_add
+            if tbl_add > 0:
+                matched_any_heavy = True
 
-    # Account for additional functionality bullets beyond baseline 2 items
-    extra_features = max(0, len(reading.implied_functionality) - 2)
-    screens += extra_features // 2
+    if matched_any_heavy:
+        extra_features = max(0, len(reading.implied_functionality) - 3)
+        screens += extra_features // 2
 
     # Dependency edges from requirement graph + linked reading dependencies
     valid_dep_refs = {d for d in reading.dependencies if d in known_ids}

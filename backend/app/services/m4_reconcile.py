@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import inspect
+import re
 from typing import Any
 from app.core.exceptions import BriefReadyError
 from app.llm.gemini_client import LLMClientProtocol
@@ -42,6 +44,79 @@ def _normalize_content(value: str | None) -> str:
     return " ".join((value or "").split()).casefold()
 
 
+_EXCLUDED_STOPWORDS = frozenset(
+    {
+        "and", "or", "the", "for", "with", "from", "that", "this", "into", "only",
+        "no", "not", "none", "user", "users", "customer", "customers", "client",
+        "system", "app", "website", "flow", "page", "pages", "feature", "features",
+        "support", "basic", "simple", "full", "management", "portal", "capability",
+    }
+)
+
+
+def _approved_reading_payloads(ctx: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    approved_ids = {r.requirement_id for r in ctx.requirements if r.approval_status == "Approved"}
+    interp_payloads: list[dict[str, Any]] = []
+    for interp in ctx.interpretations:
+        if interp.requirement_id not in approved_ids:
+            continue
+        if interp.review_status not in ("SelectedA", "SelectedB", "SelectedBoth", "Custom"):
+            continue
+        selected = interp.reading_b if interp.review_status == "SelectedB" else interp.reading_a
+        interp_payloads.append(
+            {
+                "requirement_id": interp.requirement_id,
+                "review_status": interp.review_status,
+                "selected_title": selected.interpretation_title,
+                "selected_summary": selected.summary,
+                "scope_exclusions": selected.scope_exclusions,
+            }
+        )
+    dec_payloads = [
+        {
+            "requirement_id": d.requirement_id,
+            "selected_option": d.selected_option,
+            "rationale": d.rationale,
+        }
+        for d in ctx.decisions[-10:]
+    ]
+    return interp_payloads, dec_payloads
+
+
+def _reply_hits_exclusion(reply_text: str, exclusions: list[str]) -> str | None:
+    """Deterministically detect if an affirmative reply requests a concept excluded by an approved reading."""
+    low_reply = reply_text.casefold()
+    affirmative = " ".join(
+        re.split(r"\b(?:without|no need for|instead of|rather than)\b", seg, maxsplit=1)[0]
+        for seg in re.split(r"[.;,\n]+", low_reply)
+        if not re.search(r"(?:^|\s)(?:no|not|never|don't|do not|skip|avoid)\s+\w+", seg)
+    )
+    reply_tokens = set(re.findall(r"[a-z]{3,}", affirmative))
+    norm_reply = {t.rstrip("s") if len(t) > 4 else t for t in reply_tokens}
+
+    for excl in exclusions:
+        words = [
+            w for w in re.findall(r"[a-z]{3,}", excl.casefold())
+            if w not in _EXCLUDED_STOPWORDS
+        ]
+        if not words:
+            continue
+        norm_words = [w.rstrip("s") if len(w) > 4 else w for w in words]
+        matched = [w for w, nw in zip(words, norm_words) if nw in norm_reply]
+        if len(words) == 1 and matched:
+            return excl
+        if len(words) >= 2 and (
+            len(matched) >= 2
+            or any(
+                k in norm_reply
+                for k in ("account", "login", "register", "registration", "password", "history", "tracking", "refund", "admin")
+                if k in norm_words
+            )
+        ):
+            return excl
+    return None
+
+
 async def run_m4_reconcile(
     req: ReconcileRequest,
     llm: LLMClientProtocol,
@@ -49,7 +124,17 @@ async def run_m4_reconcile(
     """Module 4: Process follow-up client replies WITHOUT overwriting approved decisions."""
     ctx = req.project_context
     provider = getattr(llm, "provider_name", "AI")
-    raw_result: dict[str, Any] = await llm.reconcile_reply(req.reply_text, ctx.requirements)
+    interp_payloads, dec_payloads = _approved_reading_payloads(ctx)
+    sig_params = inspect.signature(llm.reconcile_reply).parameters
+    if "approved_interpretations" in sig_params:
+        raw_result: dict[str, Any] = await llm.reconcile_reply(
+            req.reply_text,
+            ctx.requirements,
+            approved_interpretations=interp_payloads,
+            decisions=dec_payloads,
+        )
+    else:
+        raw_result = await llm.reconcile_reply(req.reply_text, ctx.requirements)
     changes = raw_result.get("changes")
     if not isinstance(changes, list):
         raise BriefReadyError(
@@ -534,6 +619,80 @@ async def run_m4_reconcile(
                     change_reason=reason,
                 )
             )
+
+    # Deterministic safety net: catch replies that request scope explicitly excluded by an
+    # approved Reading A/B decision even if the LLM routed them to a Missing requirement.
+    conflict_target_ids = {
+        card.affected_requirement_ids[0]
+        for card in new_conflicts
+        if card.affected_requirement_ids
+    }
+    for interp in ctx.interpretations:
+        if interp.requirement_id in conflict_target_ids:
+            continue
+        if interp.review_status not in ("SelectedA", "SelectedB"):
+            continue
+        idx = req_index.get(interp.requirement_id)
+        if idx is None:
+            continue
+        existing_node = current_reqs[idx]
+        if existing_node.approval_status != "Approved":
+            continue
+        selected = interp.reading_b if interp.review_status == "SelectedB" else interp.reading_a
+        hit_exclusion = _reply_hits_exclusion(req.reply_text, selected.scope_exclusions)
+        if not hit_exclusion:
+            continue
+        conflict_id = f"CONF-{len(ctx.conflicts) + len(new_conflicts) + 1:02d}"
+        previous_state = existing_node.state
+        if previous_state == "Conflict":
+            previous_state = next(
+                (rev.state for rev in reversed(existing_node.history) if rev.state != "Conflict"),
+                previous_state,
+            )
+        downstream = get_downstream_dependents(existing_node.requirement_id, current_reqs)
+        current_reqs[idx] = existing_node.model_copy(update={"state": "Conflict"})
+        proposed_reqs[idx] = existing_node.model_copy(update={"state": "Conflict"})
+        touched_ids.add(existing_node.requirement_id)
+        conflict_expl = (
+            f"Client reply requests '{hit_exclusion}', which was explicitly excluded by approved "
+            f"{selected.interpretation_title} on {existing_node.requirement_id}."
+        )
+        card = ConflictCard(
+            conflict_id=conflict_id,
+            affected_requirement_ids=[existing_node.requirement_id, *downstream],
+            original_approved_statement=(
+                f"{existing_node.description} (quote: {existing_node.source_quote or existing_node.title})"
+            ),
+            new_client_statement=req.reply_text.strip(),
+            new_input_id=input_id,
+            new_quote_verified=True,
+            conflict_explanation=conflict_expl,
+            downstream_impact=downstream,
+            current_version=existing_node.version,
+            previous_state=previous_state,
+            proposed_resolution=(
+                "Keep the earlier approved reading or adopt the expanded scope via Scope Diff."
+            ),
+            status="Open",
+        )
+        new_conflicts.append(card)
+        conflict_target_ids.add(existing_node.requirement_id)
+        diff_lines.append(
+            ScopeDiffLine(
+                requirement_id=existing_node.requirement_id,
+                title=existing_node.title,
+                change_type="conflicting",
+                previous_text=existing_node.description,
+                proposed_text=req.reply_text.strip(),
+                previous_state=existing_node.state,
+                proposed_state="Conflict",
+                source_quote=req.reply_text.strip(),
+                quote_verified=True,
+                downstream_impact=downstream,
+                conflict_id=conflict_id,
+                change_reason=f"Conflict {conflict_id}: {conflict_expl}",
+            )
+        )
 
     # Append unchanged lines for complete Scope Diff visibility
     for r in current_reqs:

@@ -146,3 +146,237 @@ def test_m1_deterministic_classification_guardrail() -> None:
     )
     checked_missing, _ = _enforce_classification_rules(missing)
     assert checked_missing.state == "Missing"
+
+
+def test_graph_engine_excludes_negated_capabilities() -> None:
+    from app.models.schemas import ReadingOption, RequirementNode
+    from app.services.graph_engine import compute_priority_metrics
+
+    reqs = [
+        RequirementNode(
+            requirement_id="REQ-01",
+            title="Storefront",
+            description="E-commerce storefront.",
+            category="functional",
+            state="Confirmed",
+            implied_screens=1,
+            implied_tables=0,
+        ),
+        RequirementNode(
+            requirement_id="REQ-02",
+            title="Simple checkout",
+            description="Checkout flow.",
+            category="functional",
+            state="Unclear",
+            depends_on=["REQ-01"],
+            implied_screens=1,
+            implied_tables=0,
+        ),
+    ]
+    lean = ReadingOption(
+        label="A",
+        interpretation_title="Guest Checkout",
+        summary="Single-page checkout without customer accounts, login, or order history.",
+        implied_functionality=["Basic shopping cart", "Guest checkout with no login", "One-time confirmation"],
+        scope_inclusions=["Guest checkout"],
+        scope_exclusions=["Customer accounts", "Order history"],
+        dependencies=["REQ-01"],
+    )
+    full = ReadingOption(
+        label="B",
+        interpretation_title="Account Checkout",
+        summary="Registration, login, saved addresses, order tracking, and admin refund dashboard.",
+        implied_functionality=["Customer login", "Saved addresses", "Order tracking", "Admin dashboard"],
+        scope_inclusions=["User accounts", "Order history", "Admin dashboard"],
+        dependencies=["REQ-01"],
+    )
+    ua, ub, strip = compute_priority_metrics("REQ-02", lean, full, reqs)
+    assert ua.added_screens_delta <= 3
+    assert ua.added_tables_delta == 0
+    assert ub.added_screens_delta >= 8
+    assert ub.added_tables_delta >= 5
+    assert strip.priority_score_p == pytest.approx(
+        round(0.6 * strip.blocking_impact_b + 0.4 * strip.scope_divergence_d, 4),
+        abs=0.0005,
+    )
+
+
+@pytest.mark.asyncio
+async def test_m4_deterministic_exclusion_conflict_and_distinct_missing_preserved() -> None:
+    from app.models.schemas import (
+        AnalyzeRequest,
+        InterpretationRecord,
+        ReadingOption,
+        ReconcileRequest,
+        RequirementNode,
+        ScopeStrip,
+        SharedProjectContext,
+    )
+    from app.services.m1_classification import run_m1_classification
+    from app.services.m4_reconcile import run_m4_reconcile
+
+    class _FakeLLM:
+        provider_name = "Groq"
+
+        async def extract_requirements(self, _raw_text: str):
+            return {
+                "requirements": [
+                    {
+                        "requirement_id": "REQ-01",
+                        "title": "Secure payments",
+                        "description": "Payments must be secure.",
+                        "category": "non_functional",
+                        "source_quote": "secure payments",
+                        "state": "Unclear",
+                        "depends_on": [],
+                        "ambiguous_terms": ["secure"],
+                    },
+                    {
+                        "requirement_id": "REQ-02",
+                        "title": "Payment gateway provider",
+                        "description": "Gateway provider omitted.",
+                        "category": "constraint",
+                        "source_quote": "",
+                        "state": "Missing",
+                        "depends_on": ["REQ-01"],
+                        "ambiguous_terms": [],
+                    },
+                ]
+            }
+
+        async def generate_two_readings(self, _req, _all):
+            return {}
+
+        async def reconcile_reply(self, _reply, _reqs, **_kwargs):
+            # Simulate LLM routing the contradiction to an unapproved Missing item
+            return {
+                "changes": [
+                    {
+                        "change_kind": "modification",
+                        "target_requirement_id": "REQ-06",
+                        "title": "User accounts vs guest checkout",
+                        "proposed_description": "Add customer accounts for order tracking.",
+                        "category": "role",
+                        "source_quote": "customers should track their previous orders in their accounts",
+                        "depends_on": [],
+                    }
+                ]
+            }
+
+    llm = _FakeLLM()
+    m1 = await run_m1_classification(
+        AnalyzeRequest(project_id="p1", project_name="Shop", raw_text="secure payments"),
+        llm,
+    )
+    assert len(m1.project_context.requirements) == 2
+    assert {r.title for r in m1.project_context.requirements} == {
+        "Secure payments",
+        "Payment gateway provider",
+    }
+
+    ctx = SharedProjectContext(
+        project_id="p2",
+        name="Shop",
+        version=2,
+        requirements=[
+            RequirementNode(
+                requirement_id="REQ-02",
+                title="Simple checkout process",
+                description="Guest checkout only.",
+                category="functional",
+                source_quote="simple checkout process",
+                state="Confirmed",
+                approval_status="Approved",
+                quote_verified=True,
+                version=2,
+            ),
+            RequirementNode(
+                requirement_id="REQ-06",
+                title="User accounts vs guest checkout",
+                description="Omitted.",
+                category="role",
+                source_quote="",
+                state="Missing",
+                approval_status="Pending",
+            ),
+        ],
+        interpretations=[
+            InterpretationRecord(
+                interpretation_id="INT-01",
+                requirement_id="REQ-02",
+                source_statement="simple checkout process",
+                reading_a=ReadingOption(
+                    label="A",
+                    interpretation_title="Guest Checkout",
+                    summary="No accounts needed.",
+                    scope_exclusions=["Customer accounts", "Order history portal"],
+                ),
+                reading_b=ReadingOption(label="B", interpretation_title="Account Checkout"),
+                scope_strip=ScopeStrip(
+                    reading_a_screens=2,
+                    reading_a_tables=0,
+                    reading_a_dependencies=1,
+                    reading_b_screens=8,
+                    reading_b_tables=5,
+                    reading_b_dependencies=3,
+                    blocking_impact_b=0.5,
+                    scope_divergence_d=0.8,
+                    priority_score_p=0.62,
+                ),
+                review_status="SelectedA",
+            )
+        ],
+    )
+    m4 = await run_m4_reconcile(
+        ReconcileRequest(
+            project_context=ctx,
+            reply_text="Actually, customers should track their previous orders in their accounts.",
+        ),
+        llm,
+    )
+    assert len(m4.conflicts_created) == 1
+    assert m4.conflicts_created[0].affected_requirement_ids[0] == "REQ-02"
+    req02 = next(r for r in m4.project_context.requirements if r.requirement_id == "REQ-02")
+    assert req02.state == "Conflict"
+    assert req02.approval_status == "Approved"
+    assert "Guest checkout only." in req02.description
+
+
+def test_brief_markdown_includes_categories_dependencies_and_checklist() -> None:
+    from app.models.schemas import BriefRequest, RequirementNode, SharedProjectContext
+    from app.services.brief_generator import generate_approved_brief
+
+    ctx = SharedProjectContext(
+        project_id="p3",
+        name="Shop",
+        version=2,
+        requirements=[
+            RequirementNode(
+                requirement_id="REQ-01",
+                title="Catalog",
+                description="Product catalog.",
+                category="functional",
+                state="Confirmed",
+                approval_status="Approved",
+                quote_verified=True,
+                source_quote="catalog",
+            ),
+            RequirementNode(
+                requirement_id="REQ-02",
+                title="Checkout SLA",
+                description="Under 200ms.",
+                category="non_functional",
+                state="Confirmed",
+                approval_status="Approved",
+                quote_verified=True,
+                source_quote="under 200ms",
+                depends_on=["REQ-01"],
+            ),
+        ],
+    )
+    res = generate_approved_brief(BriefRequest(project_context=ctx))
+    md = res.brief.markdown_document
+    assert "### Functional Requirements" in md
+    assert "### Non-Functional Requirements" in md
+    assert "## Dependencies" in md
+    assert "## Deliverables Checklist" in md

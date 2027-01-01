@@ -202,14 +202,15 @@ class GroqClient:
             "Do not emit exact or near-duplicate requirements for the same statement or behavior (for example, "
             "two requirements whose titles differ only by filler words like 'Option'). Preserve separate "
             "requirements only when they describe genuinely different behavior.\n\n"
+            "DEPENDENCY RULE: Always populate `depends_on` with true prerequisite requirement IDs when one requirement relies on another (e.g. checkout depends on the website/storefront; payment security & gateway depend on checkout; admin/refunds depend on checkout/orders). Do NOT leave `depends_on` empty when real prerequisites exist.\n\n"
             "EXAMPLE for 'Build a modern e-commerce website with a simple checkout process, secure payments, and fast delivery.':\n"
-            "- REQ-01 | E-commerce website | functional | Confirmed | source_quote: 'e-commerce website' | ambiguous_terms: []\n"
-            "- REQ-02 | Simple checkout process | functional | Unclear | source_quote: 'simple checkout process' | ambiguous_terms: ['simple']\n"
-            "- REQ-03 | Secure payments | non_functional | Unclear | source_quote: 'secure payments' | ambiguous_terms: ['secure']\n"
-            "- REQ-04 | Fast delivery target | non_functional | Unclear | source_quote: 'fast delivery' | ambiguous_terms: ['fast']\n"
-            "- REQ-05 | Payment gateway provider | constraint | Missing | source_quote: '' | ambiguous_terms: []\n"
-            "- REQ-06 | User accounts vs guest checkout | role | Missing | source_quote: '' | ambiguous_terms: []\n"
-            "- REQ-07 | Admin inventory & refund management | role | Missing | source_quote: '' | ambiguous_terms: []\n\n"
+            "- REQ-01 | E-commerce website | functional | Confirmed | depends_on: [] | source_quote: 'e-commerce website' | ambiguous_terms: []\n"
+            "- REQ-02 | Simple checkout process | functional | Unclear | depends_on: ['REQ-01'] | source_quote: 'simple checkout process' | ambiguous_terms: ['simple']\n"
+            "- REQ-03 | Secure payments | non_functional | Unclear | depends_on: ['REQ-02'] | source_quote: 'secure payments' | ambiguous_terms: ['secure']\n"
+            "- REQ-04 | Fast delivery target | non_functional | Unclear | depends_on: ['REQ-01'] | source_quote: 'fast delivery' | ambiguous_terms: ['fast']\n"
+            "- REQ-05 | Payment gateway provider | constraint | Missing | depends_on: ['REQ-03'] | source_quote: '' | ambiguous_terms: []\n"
+            "- REQ-06 | User accounts vs guest checkout | role | Missing | depends_on: ['REQ-02'] | source_quote: '' | ambiguous_terms: []\n"
+            "- REQ-07 | Admin inventory & refund management | role | Missing | depends_on: ['REQ-02', 'REQ-06'] | source_quote: '' | ambiguous_terms: []\n\n"
             "For every extracted item, include an exact verbatim substring from the input as `source_quote` "
             "(empty string ONLY for Missing requirements omitted by the client). "
             "Return JSON with shape:\n"
@@ -246,8 +247,12 @@ class GroqClient:
             UNTRUSTED_DATA_SECURITY_RULES
             + "\n\n"
             + "You are BriefReady's Context-Aware Two Readings & Trade-Off Engine (Modules 2 & 3). "
-            "Given an ambiguous or unclear requirement and project context, produce TWO distinct, "
-            "contextually plausible interpretations (Reading A = minimal/lean, Reading B = comprehensive/full-featured). "
+            "Given an ambiguous or unclear requirement and project context, produce TWO genuinely distinct, "
+            "architecturally different interpretations (Reading A = minimal/lean baseline, Reading B = comprehensive/full-featured platform). "
+            "Do NOT make Reading A and Reading B minor UI tweaks of each other. For example, for 'simple checkout', "
+            "Reading A MUST be Guest Checkout (no registration, no login, no saved accounts, no order history, one-time confirmation) "
+            "and Reading B MUST be Account-Based Checkout (registration, login, profiles, saved addresses, order history & tracking, admin refunds). "
+            "List every omitted major capability explicitly in Reading A's `scope_exclusions`. "
             "Do NOT guess screen counts, table counts, or priority numbers—Python computes those from the graph. "
             "Provide qualitative criteria scores (0 to 10) for alignment, feasibility, ux, dependency_impact, scalability "
             "plus trade-off explanations, risks, and benefits. "
@@ -309,13 +314,21 @@ class GroqClient:
         self,
         reply_text: str,
         existing_requirements: list[RequirementNode],
+        approved_interpretations: list[dict[str, Any]] | None = None,
+        decisions: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         system_prompt = (
             UNTRUSTED_DATA_SECURITY_RULES
             + "\n\n"
             + "You are BriefReady's Interactive Update & Contradiction Engine (Module 4). "
-            "Analyze the new client reply against existing requirements. "
+            "Analyze the new client reply against existing requirements, approved interpretations "
+            "(including their `scope_exclusions`), and recorded human decisions. "
             "Identify additions, modifications, removals, and contradictions. "
+            "CRITICAL CONTRADICTION RULE: If the reply requests a feature listed in an approved interpretation's "
+            "`scope_exclusions` or incompatible with an approved decision (for example, requesting customer accounts, "
+            "login, saved addresses, or order tracking/history after Guest Checkout was approved), emit "
+            "`change_kind`: \"contradiction\" targeting that APPROVED requirement ID — do NOT route it only to an "
+            "unapproved Missing requirement. "
             "Every change MUST include an exact verbatim `source_quote` from the reply text. "
             "DEPENDENCY RULES: Only include a requirement ID in `depends_on` when the new or modified "
             "requirement genuinely needs that existing requirement as a prerequisite. Do NOT add dependencies "
@@ -363,6 +376,8 @@ class GroqClient:
                 "EXISTING_REQUIREMENTS_AND_NEW_CLIENT_REPLY",
                 {
                     "existing_requirements": existing_payload,
+                    "approved_interpretations": approved_interpretations or [],
+                    "recorded_decisions": decisions or [],
                     "new_client_reply": reply_text,
                 },
             )

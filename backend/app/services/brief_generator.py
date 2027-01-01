@@ -356,6 +356,33 @@ def generate_approved_brief(req: BriefRequest) -> BriefResponse:
     else:
         md_lines.append("- *No requirements have been human-approved yet.*")
 
+    def _append_category(heading: str, items: list) -> None:
+        if not items:
+            return
+        md_lines.extend(["", f"### {heading} ({len(items)})"])
+        for r in items:
+            md_lines.append(f"- **{r.requirement_id} {r.title}**: {r.description}")
+
+    _append_category("Functional Requirements", functional)
+    _append_category("Non-Functional Requirements", non_functional)
+    _append_category("User Roles", roles)
+    _append_category("Technical Constraints", constraints)
+    _append_category("Deadlines & Deliverables", deadlines_delivs)
+
+    if dependencies:
+        md_lines.extend(["", f"## Dependencies ({len(dependencies)})"])
+        for dep in dependencies:
+            md_lines.append(
+                f"- **{dep['requirement_id']} {dep['title']}** → depends on `{', '.join(dep['depends_on'])}`"
+            )
+
+    md_lines.extend(["", f"## Deliverables Checklist ({len(checklist)})"])
+    if checklist:
+        for item in checklist:
+            md_lines.append(f"- [ ] **{item.requirement_id}** — {item.title} *(v{item.version})*")
+    else:
+        md_lines.append("- *No approved deliverables yet.*")
+
     md_lines.extend(["", f"## Decisions & Rationale ({len(view_ctx.decisions)})"])
     for d in view_ctx.decisions:
         md_lines.append(

@@ -276,15 +276,29 @@ export const ReadingsPage: React.FC = () => {
                     ))}
                   </ul>
                 </div>
-                <div className="text-xs text-slate-600">
-                  <strong>Exclusions:</strong>{' '}
-                  {currentInterp.reading_a.scope_exclusions.join(', ') || 'None'}
+                <div className="space-y-1 text-xs text-slate-600 pt-1">
+                  <div>
+                    <strong>Includes:</strong>{' '}
+                    {currentInterp.reading_a.scope_inclusions.join(', ') || '—'}
+                  </div>
+                  <div>
+                    <strong>Excludes:</strong>{' '}
+                    {currentInterp.reading_a.scope_exclusions.join(', ') || '—'}
+                  </div>
+                  <div>
+                    <strong>Assumptions:</strong>{' '}
+                    {currentInterp.reading_a.assumptions.join(', ') || '—'}
+                  </div>
+                  <div>
+                    <strong>Dependencies:</strong>{' '}
+                    {currentInterp.reading_a.dependencies.join(', ') || '—'}
+                  </div>
                 </div>
               </div>
 
               <div className="space-y-3">
-                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs">
-                  <div className="font-semibold text-slate-700 mb-1">Scope Impact</div>
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
+                  <div className="font-semibold text-slate-700">Scope Impact</div>
                   <div className="flex flex-wrap gap-3 font-mono text-slate-900">
                     <span>+{currentInterp.scope_strip.reading_a_screens} screens</span>
                     <span>•</span>
@@ -292,6 +306,11 @@ export const ReadingsPage: React.FC = () => {
                     <span>•</span>
                     <span>{currentInterp.scope_strip.reading_a_dependencies} deps</span>
                   </div>
+                  {currentInterp.scope_strip.downstream_affected_ids.length > 0 && (
+                    <div className="text-[11px] text-slate-500">
+                      Blocks: {currentInterp.scope_strip.downstream_affected_ids.join(', ')}
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -334,15 +353,29 @@ export const ReadingsPage: React.FC = () => {
                     ))}
                   </ul>
                 </div>
-                <div className="text-xs text-slate-600">
-                  <strong>Assumptions:</strong>{' '}
-                  {currentInterp.reading_b.assumptions.join(', ') || 'None'}
+                <div className="space-y-1 text-xs text-slate-600 pt-1">
+                  <div>
+                    <strong>Includes:</strong>{' '}
+                    {currentInterp.reading_b.scope_inclusions.join(', ') || '—'}
+                  </div>
+                  <div>
+                    <strong>Excludes:</strong>{' '}
+                    {currentInterp.reading_b.scope_exclusions.join(', ') || '—'}
+                  </div>
+                  <div>
+                    <strong>Assumptions:</strong>{' '}
+                    {currentInterp.reading_b.assumptions.join(', ') || '—'}
+                  </div>
+                  <div>
+                    <strong>Dependencies:</strong>{' '}
+                    {currentInterp.reading_b.dependencies.join(', ') || '—'}
+                  </div>
                 </div>
               </div>
 
               <div className="space-y-3">
-                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs">
-                  <div className="font-semibold text-slate-700 mb-1">Scope Impact</div>
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
+                  <div className="font-semibold text-slate-700">Scope Impact</div>
                   <div className="flex flex-wrap gap-3 font-mono text-slate-900">
                     <span>+{currentInterp.scope_strip.reading_b_screens} screens</span>
                     <span>•</span>
@@ -350,6 +383,11 @@ export const ReadingsPage: React.FC = () => {
                     <span>•</span>
                     <span>{currentInterp.scope_strip.reading_b_dependencies} deps</span>
                   </div>
+                  {currentInterp.scope_strip.downstream_affected_ids.length > 0 && (
+                    <div className="text-[11px] text-slate-500">
+                      Blocks: {currentInterp.scope_strip.downstream_affected_ids.join(', ')}
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"
