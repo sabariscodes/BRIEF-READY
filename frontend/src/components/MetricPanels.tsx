@@ -6,7 +6,7 @@ export const AssumptionMeterCard: React.FC<{ meter: AssumptionMeter | null }> = 
   if (!meter) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-5 text-sm text-slate-500">
-        Assumption Meter will compute once project requirements are analyzed or validated.
+        Assumption Meter will update once requirements are added.
       </div>
     );
   }
@@ -43,7 +43,7 @@ export const AssumptionMeterCard: React.FC<{ meter: AssumptionMeter | null }> = 
       </div>
       {meter.high_blocking_unresolved.length > 0 && (
         <div className="text-xs text-slate-600 pt-1 border-t border-slate-100">
-          Highest-blocking unresolved IDs:{' '}
+          Top items to clarify:{' '}
           <span className="font-mono font-semibold text-slate-800">
             {meter.high_blocking_unresolved.join(', ')}
           </span>
@@ -57,16 +57,14 @@ export const BqsPanelCard: React.FC<{ bqs: BQSBreakdown | null }> = ({ bqs }) =>
   if (!bqs) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-5 text-sm text-slate-500">
-        Brief Quality Score (BQS) will compute deterministically from the backend.
+        Brief Quality Score will appear once requirements are added.
       </div>
     );
   }
   return (
     <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
       <div className="flex items-center justify-between">
-        <h3 className="text-sm font-semibold text-slate-900">
-          Brief Quality Score (Deterministic BQS)
-        </h3>
+        <h3 className="text-sm font-semibold text-slate-900">Brief Quality Score</h3>
         <span className="text-lg font-bold text-blue-700">{bqs.total_score} / 100</span>
       </div>
       <div className="space-y-2">

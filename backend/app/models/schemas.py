@@ -323,6 +323,11 @@ class HealthResponse(BaseModel):
     status: str = "ok"
     service: str = "briefready-backend"
     version: str
+    llm_provider: str = "gemini"
+    llm_configured: bool = False
+    llm_model: str = ""
+    groq_configured: bool = False
+    groq_model: str = "openai/gpt-oss-120b"
     gemini_configured: bool
     gemini_model: str
 

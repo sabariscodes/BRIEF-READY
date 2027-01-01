@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { Loader2, Scale } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { ArrowRight, Loader2, Scale } from 'lucide-react';
 import { extractApiError, runReadingsEndpoint } from '../api/client';
 import { useProjectStore } from '../context/ProjectContext';
 import { EmptyProjectBanner, ErrorAlert } from '../components/StatusBadges';
@@ -15,7 +16,13 @@ export const DecisionSupportPage: React.FC = () => {
     dependency_impact: 0.2,
     scalability: 0.15,
   });
-  const [selectedReqId, setSelectedReqId] = useState<string>('');
+  const [searchParams] = useSearchParams();
+  const [selectedReqId, setSelectedReqId] = useState<string>(searchParams.get('req') || '');
+
+  useEffect(() => {
+    const reqParam = searchParams.get('req');
+    if (reqParam) setSelectedReqId(reqParam);
+  }, [searchParams]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
 
@@ -61,13 +68,9 @@ export const DecisionSupportPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">
-            Decision Support &amp; Priority Engine (Module 3)
-          </h1>
+          <h1 className="text-2xl font-bold text-slate-900">Decision Support</h1>
           <p className="text-sm text-slate-600">
-            Configurable weighted trade-off comparison + deterministic priority{' '}
-            <code className="px-1.5 py-0.5 bg-slate-200 rounded text-xs">P = 0.6B + 0.4D</code>. AI
-            recommendations are advisory only.
+            Adjust priorities to compare options. Final choice is yours.
           </p>
         </div>
         {interps.length > 0 && (
@@ -108,18 +111,14 @@ export const DecisionSupportPage: React.FC = () => {
           </div>
           <p>{interpretationContext.message}</p>
           <p className="text-xs text-amber-900">
-            The original decision evidence remains preserved; it is not rewritten or replaced by a
-            fabricated decision. Re-generate readings or record a new human decision if scope has
-            changed.
+            Original decision evidence is preserved. Re-generate if scope changed.
           </p>
         </div>
       )}
 
       {/* Configurable Weights */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-        <h3 className="text-sm font-semibold text-slate-900">
-          Configurable Trade-Off Evaluation Weights (Auto-Normalized by Python)
-        </h3>
+        <h3 className="text-sm font-semibold text-slate-900">Priority Weights</h3>
         <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
           {(
             [
@@ -162,10 +161,10 @@ export const DecisionSupportPage: React.FC = () => {
             </div>
             <div className="text-right font-mono text-xs bg-slate-800 border border-slate-700 rounded-lg px-4 py-3 space-y-1">
               <div className="text-teal-300 font-bold text-sm">
-                Priority P = {comparison.priority_score.toFixed(2)}
+                Priority {comparison.priority_score.toFixed(2)}
               </div>
-              <div>Blocking B = {comparison.blocking_impact_b.toFixed(2)}</div>
-              <div>Divergence D = {comparison.scope_divergence_d.toFixed(2)}</div>
+              <div>Blocking Impact: {comparison.blocking_impact_b.toFixed(2)}</div>
+              <div>Scope Difference: {comparison.scope_divergence_d.toFixed(2)}</div>
             </div>
           </div>
 
@@ -194,7 +193,7 @@ export const DecisionSupportPage: React.FC = () => {
         </div>
       ) : (
         <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-600">
-          Generate Two Readings first to view side-by-side trade-off scores and priority calculations.
+          Generate Two Readings first to view trade-offs.
         </div>
       )}
 
@@ -204,10 +203,7 @@ export const DecisionSupportPage: React.FC = () => {
           Recorded Human Decisions ({activeProject.decisions.length})
         </h3>
         {activeProject.decisions.length === 0 ? (
-          <p className="text-sm text-slate-500">
-            No human decisions recorded yet. Select a reading in Two Readings or resolve a conflict in
-            Scope Diff.
-          </p>
+          <p className="text-sm text-slate-500">No decisions recorded yet.</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-left">
@@ -238,6 +234,23 @@ export const DecisionSupportPage: React.FC = () => {
             </table>
           </div>
         )}
+      </div>
+
+      {/* Flow Navigation */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
+        <Link
+          to={activeReqId ? `/readings?req=${activeReqId}` : '/readings'}
+          className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
+        >
+          ← Back to Reading Cards
+        </Link>
+        <Link
+          to="/updates"
+          className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800"
+        >
+          <span>Next: Client Reply</span>
+          <ArrowRight className="w-4 h-4" />
+        </Link>
       </div>
     </div>
   );

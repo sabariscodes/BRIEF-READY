@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 from app.core.exceptions import BriefReadyError
 from app.llm.gemini_client import LLMClientProtocol
@@ -29,6 +30,62 @@ _VALID_CATEGORIES: set[str] = {
 }
 _VALID_STATES: set[str] = {"Confirmed", "Unclear", "Missing", "Conflict"}
 
+_AMBIGUOUS_TERM_RE = re.compile(
+    r"\b(simple|easy|modern|fast|quick|quickly|secure|scalable|intuitive|"
+    r"user[- ]friendly|seamless|flexible|robust|clean|nice|efficient|"
+    r"reliable|smart|minimal|lightweight|basic|advanced|asap|soon|smooth|"
+    r"affordable|cheap|reasonable|standard|professional)\b",
+    re.IGNORECASE,
+)
+
+_QUANTIFIED_CRITERIA_RE = re.compile(
+    r"\b(\d+\s*(ms|s|sec|seconds?|min|minutes?|hr|hours?|days?|weeks?|months?|%|mb|gb|users?|concurrent)|"
+    r"pci[- ]?dss|hipaa|gdpr|wcag|aes[- ]?\d+|tls\s*1\.\d)\b",
+    re.IGNORECASE,
+)
+
+
+def _enforce_classification_rules(node: RequirementNode) -> tuple[RequirementNode, str]:
+    """Deterministic Python guardrail: never leave vague or unverified items marked Confirmed."""
+    if node.state == "Missing":
+        return node, "M1 extraction — Missing (omitted in client request)"
+
+    # Merge LLM-reported ambiguous terms with deterministic scan of quote & title (deduplicated)
+    seen: set[str] = set()
+    merged_terms: list[str] = []
+    for term in [
+        *node.ambiguous_terms,
+        *_AMBIGUOUS_TERM_RE.findall(node.source_quote),
+        *_AMBIGUOUS_TERM_RE.findall(node.title),
+    ]:
+        clean = term.strip()
+        low = clean.casefold()
+        if clean and low not in seen:
+            seen.add(low)
+            merged_terms.append(clean)
+
+    reason = "M1 intake extraction"
+    updates: dict[str, Any] = {}
+    if merged_terms != node.ambiguous_terms:
+        updates["ambiguous_terms"] = merged_terms
+
+    is_quantified = bool(_QUANTIFIED_CRITERIA_RE.search(f"{node.source_quote}"))
+
+    if node.state == "Confirmed":
+        if not node.quote_verified:
+            updates["state"] = "Unclear"
+            reason = "M1 extraction — flagged Unclear (missing verified source quote)"
+        elif merged_terms and not is_quantified:
+            updates["state"] = "Unclear"
+            updates["verification_note"] = (
+                f"Flagged Unclear: unquantified term(s) ({', '.join(merged_terms)}) need concrete criteria."
+            )
+            reason = f"M1 extraction — flagged Unclear ({', '.join(merged_terms)})"
+
+    if updates:
+        return node.model_copy(update=updates), reason
+    return node, reason
+
 
 def _infer_base_footprint(category: RequirementCategory, description: str) -> tuple[int, int]:
     low = description.casefold()
@@ -45,13 +102,14 @@ async def run_m1_classification(
     req: AnalyzeRequest,
     llm: LLMClientProtocol,
 ) -> AnalyzeResponse:
-    """Module 1: Extract requirements via Gemini, verify quotes & graph in Python."""
+    """Module 1: Extract requirements via configured LLM provider, verify quotes & graph in Python."""
+    provider = getattr(llm, "provider_name", "AI")
     raw_result: dict[str, Any] = await llm.extract_requirements(req.raw_text)
     raw_items = raw_result.get("requirements")
     if not isinstance(raw_items, list):
         raise BriefReadyError(
-            code="GEMINI_SCHEMA_ERROR",
-            message="Gemini response missing 'requirements' array.",
+            code="GROQ_SCHEMA_ERROR" if provider == "Groq" else "GEMINI_SCHEMA_ERROR",
+            message=f"{provider} response missing 'requirements' array.",
             status_code=502,
         )
 
@@ -121,6 +179,7 @@ async def run_m1_classification(
             ambiguous_terms=amb_terms,
         )
         verified_node = verify_requirement_evidence(node, [raw_input])
+        verified_node, change_reason = _enforce_classification_rules(verified_node)
         rev = RequirementRevision(
             version=1,
             title=verified_node.title,
@@ -129,7 +188,7 @@ async def run_m1_classification(
             approval_status=verified_node.approval_status,
             source_quote=verified_node.source_quote,
             quote_verified=verified_node.quote_verified,
-            change_reason="M1 intake extraction",
+            change_reason=change_reason,
         )
         verified_node = verified_node.model_copy(update={"history": [rev]})
         extracted_nodes.append(verified_node)
@@ -160,7 +219,7 @@ async def run_m1_classification(
                         activity_id=f"ACT-{len(existing_ctx.activity_log) + 1:03d}",
                         module="M1 Classification",
                         summary=f"Extracted {len(extracted_nodes)} requirements from {input_id} ({unverified_count} unverified quotes flagged).",
-                        actor="Gemini + Python Verifier",
+                        actor=f"{provider} + Python Verifier",
                     ),
                 ],
             }
@@ -179,7 +238,7 @@ async def run_m1_classification(
                     activity_id="ACT-001",
                     module="M1 Classification",
                     summary=f"Initialized project with {len(extracted_nodes)} extracted requirements ({unverified_count} quote warnings).",
-                    actor="Gemini + Python Verifier",
+                    actor=f"{provider} + Python Verifier",
                 )
             ],
         )

@@ -41,6 +41,29 @@ class GeminiUpstreamError(BriefReadyError):
         super().__init__(code=code, message=message, status_code=status_code, details=details)
 
 
+class GroqNotConfiguredError(BriefReadyError):
+    def __init__(self) -> None:
+        super().__init__(
+            code="GROQ_API_KEY_MISSING",
+            message=(
+                "GROQ_API_KEY is not configured in the backend environment. "
+                "Set GROQ_API_KEY in backend/.env to run live AI analysis."
+            ),
+            status_code=503,
+        )
+
+
+class GroqUpstreamError(BriefReadyError):
+    def __init__(
+        self,
+        message: str,
+        code: str = "GROQ_UPSTREAM_ERROR",
+        status_code: int = 502,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=status_code, details=details)
+
+
 class ValidationConflictError(BriefReadyError):
     def __init__(
         self,

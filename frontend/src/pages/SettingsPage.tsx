@@ -24,7 +24,7 @@ export const SettingsPage: React.FC = () => {
       client_name: clientDraft.trim() || activeProject.client_name,
       updated_at: new Date().toISOString(),
     });
-    setSavedMsg('Saved project metadata to browser localStorage.');
+    setSavedMsg('Project details saved.');
   };
 
   return (
@@ -32,49 +32,50 @@ export const SettingsPage: React.FC = () => {
       <div>
         <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
           <Settings className="w-6 h-6 text-slate-700" />
-          <span>Project Settings &amp; Environment Readiness</span>
+          <span>Project Settings</span>
         </h1>
         <p className="text-sm text-slate-600">
-          Single-user MVP browser storage (`localStorage` + IndexedDB snapshots) paired with
-          backend-only Gemini API integration.
+          Project details, demo data, and connection status.
         </p>
       </div>
 
-      {/* Backend Health & Security */}
+      {/* Connection & AI Provider Status */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-slate-900">Backend &amp; Gemini Security Status</h3>
+          <h3 className="text-sm font-semibold text-slate-900">Connection Status</h3>
           <button
             type="button"
             onClick={() => void refreshHealth()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold hover:bg-slate-50"
           >
-            <RefreshCw className="w-3.5 h-3.5" /> Refresh Status
+            <RefreshCw className="w-3.5 h-3.5" /> Refresh
           </button>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
           <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
-            <div className="text-slate-500">FastAPI Backend</div>
+            <div className="text-slate-500">Server</div>
             <div className="font-bold text-slate-900 mt-0.5">
-              {health ? `Online (${health.version})` : 'Offline / Unreachable'}
+              {health ? 'Online' : 'Offline'}
             </div>
           </div>
           <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
-            <div className="text-slate-500">Gemini API Key (Backend-Only)</div>
+            <div className="text-slate-500">AI Provider</div>
             <div className="font-bold text-slate-900 mt-0.5">
-              {health?.gemini_configured ? 'Configured in backend/.env' : 'Not Configured'}
+              {(health?.llm_configured ?? health?.gemini_configured)
+                ? health?.llm_provider === 'groq'
+                  ? 'Groq Connected'
+                  : 'Gemini Connected'
+                : 'Not Configured'}
             </div>
           </div>
           <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
-            <div className="text-slate-500">Configured Model</div>
+            <div className="text-slate-500">Model</div>
             <div className="font-mono font-bold text-slate-900 mt-0.5">
-              {health?.gemini_model || 'gemini-2.5-flash'}
+              {health?.llm_model || health?.gemini_model || 'openai/gpt-oss-120b'}
             </div>
           </div>
         </div>
-        <p className="text-xs text-slate-500">
-          Security invariant: Gemini API keys live strictly in <code className="bg-slate-100 px-1 rounded">backend/.env</code> and are never exposed to the browser or React bundle.
-        </p>
+        <p className="text-xs text-slate-500">API keys stay on the server.</p>
       </div>
 
       {/* Active Project Settings */}
@@ -122,10 +123,8 @@ export const SettingsPage: React.FC = () => {
 
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="text-sm font-semibold text-slate-900">Seed Demo Project</h3>
-          <p className="text-xs text-slate-600">
-            Load the explicitly badged Simple Checkout walkthrough project into localStorage.
-          </p>
+          <h3 className="text-sm font-semibold text-slate-900">Demo Project</h3>
+          <p className="text-xs text-slate-600">Sample checkout project for quick testing.</p>
         </div>
         <button
           type="button"

@@ -18,6 +18,14 @@ class Settings(BaseSettings):
 
     app_name: str = "BriefReady API"
     app_version: str = "1.0.0"
+    llm_provider: str = Field(
+        default="auto",
+        description="Active LLM provider: 'auto' (prefers Groq if configured, else Gemini), 'groq', or 'gemini'.",
+    )
+    groq_api_key: str = Field(default="", description="Backend-only Groq API key")
+    groq_model: str = Field(default="openai/gpt-oss-120b")
+    groq_timeout_seconds: float = Field(default=30.0, ge=1.0, le=120.0)
+    groq_max_retries: int = Field(default=2, ge=0, le=5)
     gemini_api_key: str = Field(default="", description="Backend-only Google Gemini API key")
     gemini_model: str = Field(default="gemini-2.5-flash")
     gemini_timeout_seconds: float = Field(default=25.0, ge=1.0, le=120.0)
@@ -38,8 +46,29 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
     @property
+    def groq_configured(self) -> bool:
+        return bool(self.groq_api_key and self.groq_api_key.strip())
+
+    @property
     def gemini_configured(self) -> bool:
         return bool(self.gemini_api_key and self.gemini_api_key.strip())
+
+    @property
+    def active_llm_provider(self) -> str:
+        mode = self.llm_provider.strip().lower()
+        if mode == "groq":
+            return "groq"
+        if mode == "gemini":
+            return "gemini"
+        return "groq" if self.groq_configured else "gemini"
+
+    @property
+    def active_llm_configured(self) -> bool:
+        return self.groq_configured if self.active_llm_provider == "groq" else self.gemini_configured
+
+    @property
+    def active_llm_model(self) -> str:
+        return self.groq_model if self.active_llm_provider == "groq" else self.gemini_model
 
 
 @lru_cache

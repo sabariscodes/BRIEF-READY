@@ -155,13 +155,14 @@ async def generate_interpretation_for_requirement(
     llm: LLMClientProtocol,
 ) -> tuple[InterpretationRecord, dict[str, Any], dict[str, Any], str | None, str | None]:
     """Module 2: Generate Reading A & Reading B and attach deterministic graph ScopeStrip."""
+    provider = getattr(llm, "provider_name", "AI")
     raw = await llm.generate_two_readings(requirement, context.requirements)
     raw_a = raw.get("reading_a")
     raw_b = raw.get("reading_b")
     if not isinstance(raw_a, dict) or not isinstance(raw_b, dict):
         raise BriefReadyError(
-            code="GEMINI_SCHEMA_ERROR",
-            message="Gemini response missing 'reading_a' or 'reading_b' objects.",
+            code="GROQ_SCHEMA_ERROR" if provider == "Groq" else "GEMINI_SCHEMA_ERROR",
+            message=f"{provider} response missing 'reading_a' or 'reading_b' objects.",
             status_code=502,
         )
 

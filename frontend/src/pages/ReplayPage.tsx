@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { History, Loader2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ArrowRight, History, Loader2 } from 'lucide-react';
 import { extractApiError, fetchApprovedBrief } from '../api/client';
 import { useProjectStore } from '../context/ProjectContext';
 import {
@@ -9,6 +10,18 @@ import {
   RequirementStateBadge,
 } from '../components/StatusBadges';
 import type { BriefResponse } from '../types/briefready';
+
+function formatTriggerLabel(trigger: string): string {
+  const labels: Record<string, string> = {
+    M1_ANALYZE: 'Initial Intake',
+    M3_HUMAN_DECISION: 'Decision Recorded',
+    M5_APPROVE_MERGE: 'Changes Merged',
+    M5_KEEP_PREVIOUS: 'Kept Previous Version',
+    M5_REQUEST_CLARIFICATION: 'Clarification Requested',
+    SEED_DEMO_INIT: 'Demo Loaded',
+  };
+  return labels[trigger] || trigger.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
+}
 
 export const ReplayPage: React.FC = () => {
   const { activeProject, loadSeedDemo } = useProjectStore();
@@ -61,22 +74,27 @@ export const ReplayPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">
-          Decision Replay (Append-Only Version History)
-        </h1>
-        <p className="text-sm text-slate-600">
-          Inspect historical project snapshots, approved scope, BQS, and Assumption Meter at any
-          prior decision point.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">Decision Replay</h1>
+          <p className="text-sm text-slate-600">
+            View approved scope and scores at any earlier version.
+          </p>
+        </div>
+        <Link
+          to="/brief"
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800"
+        >
+          <span>Open Approved Brief</span>
+          <ArrowRight className="w-4 h-4" />
+        </Link>
       </div>
 
       <ErrorAlert error={error} />
 
       {snapshots.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-600">
-          No historical snapshots saved yet. Snapshots are created on extraction, human decisions,
-          and Scope Diff merges.
+          No snapshots saved yet.
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -100,7 +118,9 @@ export const ReplayPage: React.FC = () => {
                   <span className="font-mono text-slate-900">Version v{s.version}</span>
                   <span className="text-blue-700">BQS {s.bqs_score}</span>
                 </div>
-                <div className="text-xs font-medium text-slate-700 mt-1">{s.trigger_action}</div>
+                <div className="text-xs font-medium text-slate-700 mt-1">
+                  {formatTriggerLabel(s.trigger_action)}
+                </div>
                 <div className="text-[11px] text-slate-500 mt-0.5">{s.summary}</div>
               </button>
             ))}
@@ -240,7 +260,7 @@ export const ReplayPage: React.FC = () => {
                 {historicalActivity.length > 0 && (
                   <div className="space-y-2">
                     <div className="text-xs font-semibold uppercase text-slate-500">
-                      Historical Activity / Audit Events in v{snap.version} ({historicalActivity.length})
+                      Activity (v{snap.version})
                     </div>
                     <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200">
                       {historicalActivity.map((entry) => (

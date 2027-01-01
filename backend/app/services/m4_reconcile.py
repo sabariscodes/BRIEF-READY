@@ -35,12 +35,13 @@ async def run_m4_reconcile(
 ) -> ReconcileResponse:
     """Module 4: Process follow-up client replies WITHOUT overwriting approved decisions."""
     ctx = req.project_context
+    provider = getattr(llm, "provider_name", "AI")
     raw_result: dict[str, Any] = await llm.reconcile_reply(req.reply_text, ctx.requirements)
     changes = raw_result.get("changes")
     if not isinstance(changes, list):
         raise BriefReadyError(
-            code="GEMINI_SCHEMA_ERROR",
-            message="Gemini reconcile response missing 'changes' array.",
+            code="GROQ_SCHEMA_ERROR" if provider == "Groq" else "GEMINI_SCHEMA_ERROR",
+            message=f"{provider} reconcile response missing 'changes' array.",
             status_code=502,
         )
 
@@ -302,7 +303,7 @@ async def run_m4_reconcile(
                         f"Reconciled reply {input_id}: {summary['added']} added, {summary['modified']} modified, "
                         f"{summary['removed']} removed, {len(new_conflicts)} conflict card(s) held."
                     ),
-                    actor="Gemini + Conflict Guard",
+                    actor=f"{provider} + Conflict Guard",
                 ),
             ],
         }

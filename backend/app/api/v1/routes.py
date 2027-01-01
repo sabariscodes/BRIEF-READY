@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends
 from app.core.config import Settings, get_settings
 from app.core.exceptions import BriefReadyError
 from app.llm.gemini_client import GeminiClient, LLMClientProtocol
+from app.llm.groq_client import GroqClient
 from app.models.schemas import (
     AnalyzeRequest,
     AnalyzeResponse,
@@ -31,6 +32,8 @@ router = APIRouter(prefix="/api/v1", tags=["briefready-v1"])
 
 
 def get_llm_client(settings: Settings = Depends(get_settings)) -> LLMClientProtocol:
+    if settings.active_llm_provider == "groq":
+        return GroqClient(settings=settings)
     return GeminiClient(settings=settings)
 
 
@@ -40,6 +43,11 @@ async def health(settings: Settings = Depends(get_settings)) -> HealthResponse:
         status="ok",
         service="briefready-backend",
         version=settings.app_version,
+        llm_provider=settings.active_llm_provider,
+        llm_configured=settings.active_llm_configured,
+        llm_model=settings.active_llm_model,
+        groq_configured=settings.groq_configured,
+        groq_model=settings.groq_model,
         gemini_configured=settings.gemini_configured,
         gemini_model=settings.gemini_model,
     )

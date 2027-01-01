@@ -10,7 +10,13 @@ const SAMPLE_PROMPT =
 
 export const IntakePage: React.FC = () => {
   const navigate = useNavigate();
-  const { activeProject, upsertProject, loadSeedDemo } = useProjectStore();
+  const { activeProject, health, upsertProject, loadSeedDemo } = useProjectStore();
+  const providerLabel =
+    health?.llm_provider === 'groq'
+      ? 'Groq'
+      : health?.llm_provider === 'gemini'
+        ? 'Gemini'
+        : 'AI';
 
   const [projectName, setProjectName] = useState('E-Commerce Storefront MVP');
   const [clientName, setClientName] = useState('Acme Retail');
@@ -58,12 +64,9 @@ export const IntakePage: React.FC = () => {
   return (
     <div className="space-y-6 max-w-4xl">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">
-          New Project &amp; Client Request Intake (Module 1)
-        </h1>
+        <h1 className="text-2xl font-bold text-slate-900">New Project Intake</h1>
         <p className="text-sm text-slate-600">
-          Paste raw WhatsApp messages, emails, or discovery call notes. Gemini proposes structured
-          requirements; deterministic Python verifies every verbatim quote before human review.
+          Paste client notes to extract requirements and verify quotes.
         </p>
       </div>
 
@@ -93,8 +96,7 @@ export const IntakePage: React.FC = () => {
               className="rounded border-slate-300 text-blue-700"
             />
             <span>
-              Append intake to active project <strong>{activeProject.name}</strong> instead of
-              creating a new project
+              Add to <strong>{activeProject.name}</strong>
             </span>
           </label>
         )}
@@ -147,31 +149,36 @@ export const IntakePage: React.FC = () => {
             rows={7}
             value={rawText}
             onChange={(e) => setRawText(e.target.value)}
-            placeholder="Paste client emails, WhatsApp notes, or brief drafts here..."
+            placeholder="Paste emails, chats, or meeting notes..."
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 font-sans"
           />
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-          <button
-            type="button"
-            onClick={() => {
-              loadSeedDemo();
-              navigate('/analysis');
-            }}
-            className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
-          >
-            Load Pre-Built Seed Demo Instead
-          </button>
+        <div className="space-y-2 pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                loadSeedDemo();
+                navigate('/analysis');
+              }}
+              className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Load Demo Project
+            </button>
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 disabled:opacity-60"
-          >
-            {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <FilePlus2 className="w-4 h-4" />}
-            <span>{loading ? 'Analyzing with Gemini + Python...' : 'Run M1 Extraction & Quote Check'}</span>
-          </button>
+            <button
+              type="submit"
+              disabled={loading}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 disabled:opacity-60"
+            >
+              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <FilePlus2 className="w-4 h-4" />}
+              <span>{loading ? `Extracting with ${providerLabel}...` : 'Extract Requirements'}</span>
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-500 text-right">
+            Processed via {providerLabel}. Omit passwords or sensitive data.
+          </p>
         </div>
       </form>
     </div>

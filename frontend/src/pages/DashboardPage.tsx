@@ -25,12 +25,12 @@ export const DashboardPage: React.FC = () => {
   const pendingDecisions = reqs.filter((r) => r.approval_status !== 'Approved').length;
 
   const statCards = [
-    { label: 'Total Requirements', value: reqs.length, tone: 'text-slate-900', sub: 'Extracted nodes' },
-    { label: 'Confirmed', value: confirmed, tone: 'text-emerald-700', sub: 'Explicitly stated', icon: <CheckCircle2 className="w-4 h-4 text-emerald-600" /> },
-    { label: 'Unclear', value: unclear, tone: 'text-amber-700', sub: 'Needs Two Readings', icon: <HelpCircle className="w-4 h-4 text-amber-600" /> },
-    { label: 'Missing', value: missing, tone: 'text-slate-700', sub: 'Omitted by client', icon: <AlertTriangle className="w-4 h-4 text-slate-600" /> },
-    { label: 'Active Conflicts', value: activeConflicts, tone: 'text-red-700', sub: 'Held in Conflict Card', icon: <ShieldAlert className="w-4 h-4 text-red-600" /> },
-    { label: 'Pending Decisions', value: pendingDecisions, tone: 'text-blue-700', sub: 'Awaiting human gate' },
+    { label: 'Total', value: reqs.length, tone: 'text-slate-900', sub: 'Items' },
+    { label: 'Confirmed', value: confirmed, tone: 'text-emerald-700', sub: 'Clear', icon: <CheckCircle2 className="w-4 h-4 text-emerald-600" /> },
+    { label: 'Unclear', value: unclear, tone: 'text-amber-700', sub: 'Vague', icon: <HelpCircle className="w-4 h-4 text-amber-600" /> },
+    { label: 'Missing', value: missing, tone: 'text-slate-700', sub: 'Gaps', icon: <AlertTriangle className="w-4 h-4 text-slate-600" /> },
+    { label: 'Conflicts', value: activeConflicts, tone: 'text-red-700', sub: 'Open', icon: <ShieldAlert className="w-4 h-4 text-red-600" /> },
+    { label: 'Pending', value: pendingDecisions, tone: 'text-blue-700', sub: 'Unapproved' },
   ];
 
   return (
@@ -39,7 +39,7 @@ export const DashboardPage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Project Decision Dashboard</h1>
           <p className="text-sm text-slate-600">
-            See where you and your client could disagree before development begins.
+            Spot unclear scope and conflicts before development starts.
           </p>
         </div>
         <div className="flex flex-wrap gap-3">
@@ -89,34 +89,34 @@ export const DashboardPage: React.FC = () => {
           {/* Workflow Next-Step Cards & Recent Activity */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-              <h3 className="text-sm font-semibold text-slate-900">Decision Loop Actions</h3>
+              <h3 className="text-sm font-semibold text-slate-900">Next Steps</h3>
               <div className="space-y-2 text-sm">
                 <Link
                   to="/analysis"
                   className="flex items-center justify-between p-2.5 rounded-lg border border-slate-200 hover:bg-slate-50"
                 >
-                  <span>1. Inspect Quote Verification &amp; Graph</span>
+                  <span>1. Requirements &amp; Quotes</span>
                   <ArrowRight className="w-4 h-4 text-slate-400" />
                 </Link>
                 <Link
                   to="/readings"
                   className="flex items-center justify-between p-2.5 rounded-lg border border-slate-200 hover:bg-slate-50"
                 >
-                  <span>2. Compare Two Readings &amp; Scope Strips</span>
+                  <span>2. Two Readings</span>
                   <ArrowRight className="w-4 h-4 text-slate-400" />
                 </Link>
                 <Link
                   to="/updates"
                   className="flex items-center justify-between p-2.5 rounded-lg border border-slate-200 hover:bg-slate-50"
                 >
-                  <span>3. Reconcile Follow-Up Client Reply</span>
+                  <span>3. Client Reply</span>
                   <ArrowRight className="w-4 h-4 text-slate-400" />
                 </Link>
                 <Link
                   to="/diff"
                   className="flex items-center justify-between p-2.5 rounded-lg border border-slate-200 hover:bg-slate-50"
                 >
-                  <span>4. Review Scope Diff &amp; Approve Merge</span>
+                  <span>4. Approve Changes</span>
                   <ArrowRight className="w-4 h-4 text-slate-400" />
                 </Link>
               </div>

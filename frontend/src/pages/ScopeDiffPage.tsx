@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   GitPullRequest,
   Loader2,
@@ -12,17 +14,6 @@ import { extractApiError, runDiffGate } from '../api/client';
 import { useProjectStore } from '../context/ProjectContext';
 import { EmptyProjectBanner, ErrorAlert } from '../components/StatusBadges';
 import type { DiffKind, GateAction, ScopeDiffProposal } from '../types/briefready';
-
-const PR_STAGES = [
-  '1. Propose',
-  '2. Validate',
-  '3. Impact',
-  '4. Diff',
-  '5. Review',
-  '6. Resolve Conflicts',
-  '7. Approval',
-  '8. Merge',
-];
 
 const SELECTABLE_DIFF_TYPES: ReadonlyArray<DiffKind> = ['added', 'modified', 'removed'];
 
@@ -167,12 +158,9 @@ export const ScopeDiffPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">
-            Scope Diff &amp; Approval Gate (Module 5)
-          </h1>
+          <h1 className="text-2xl font-bold text-slate-900">Scope Diff &amp; Approval</h1>
           <p className="text-sm text-slate-600">
-            Scope-as-a-Pull-Request: inspect every diff line with verified source evidence before
-            updating approved project context.
+            Review changes and quotes before merging.
           </p>
         </div>
         <button
@@ -186,38 +174,50 @@ export const ScopeDiffPage: React.FC = () => {
         </button>
       </div>
 
-      {/* 8-Step PR Workflow Bar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4">
-        <div className="text-xs font-semibold text-slate-500 mb-2">
-          8-STEP SCOPE-AS-A-PULL-REQUEST WORKFLOW
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
-          {PR_STAGES.map((st) => (
-            <div
-              key={st}
-              className="px-2.5 py-1.5 rounded-md text-xs font-medium text-center bg-slate-50 border border-slate-200 text-slate-700"
-            >
-              {st}
-            </div>
-          ))}
-        </div>
-      </div>
-
       <ErrorAlert error={error} />
       {notice && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-emerald-900 font-medium">
-          {notice}
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-emerald-900 font-medium flex flex-wrap items-center justify-between gap-3">
+          <span>{notice}</span>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              to="/replay"
+              className="px-3 py-1 rounded bg-white border border-emerald-300 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+            >
+              Decision Replay
+            </Link>
+            <Link
+              to="/brief"
+              className="inline-flex items-center gap-1 px-3 py-1 rounded bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800"
+            >
+              Approved Brief <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
         </div>
       )}
 
       {!diff ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-3">
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-4">
           <GitPullRequest className="w-8 h-8 text-blue-700 mx-auto" />
           <div className="text-base font-semibold text-slate-900">No Active Diff Staged</div>
-          <p className="text-sm text-slate-600">
-            Click <strong>Compute / Refresh Scope Diff</strong> to inspect pending requirements and
-            approve verified items into the baseline.
+          <p className="text-sm text-slate-600 max-w-md mx-auto">
+            Add a client reply or check pending requirements to create a diff.
           </p>
+          <div className="flex flex-wrap justify-center gap-3">
+            <Link
+              to="/updates"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800"
+            >
+              Add Follow-Up Client Reply <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+            <button
+              type="button"
+              onClick={handleComputeDiff}
+              disabled={loading}
+              className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50"
+            >
+              Check Pending Requirements
+            </button>
+          </div>
         </div>
       ) : (
         <div className="space-y-4">
@@ -323,14 +323,12 @@ export const ScopeDiffPage: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Merge / Gate Note
-                </label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Note</label>
                 <input
                   type="text"
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  placeholder="Optional merge note or clarification request..."
+                  placeholder="Optional note..."
                   className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
                 />
               </div>

@@ -251,7 +251,7 @@ async def run_readings_and_decision(
                 activity_id=f"ACT-{len(new_activities) + 1:03d}",
                 module="M2 Two Readings",
                 summary=f"Generated/evaluated Two Readings for {req.requirement_id} (P={comparison.priority_score:.2f}).",
-                actor="Gemini + Graph Calculator",
+                actor=f"{getattr(llm, 'provider_name', 'AI')} + Graph Calculator",
             )
         )
 

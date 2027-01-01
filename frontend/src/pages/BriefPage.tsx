@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Copy, Download, FileCheck2, Loader2, Save } from 'lucide-react';
 import { extractApiError, fetchApprovedBrief } from '../api/client';
 import { useProjectStore } from '../context/ProjectContext';
@@ -108,38 +109,32 @@ export const BriefPage: React.FC = () => {
         className={`rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950 space-y-1 ${className}`}
       >
         <div>
-          <strong>Stale context warning:</strong> Approved interpretation for{' '}
-          {interp.requirement_id} ({readingTitle(interp)}) was approved under an earlier project
-          context; current project is v{activeProject.version}. It has not been rewritten or
+          <strong>Stale context warning:</strong> {interp.requirement_id} ({readingTitle(interp)}) was
+          approved under an earlier project context (current: v{activeProject.version}). The
+          original interpretation and source quote are preserved and have not been rewritten or
           reconfirmed by the client.
         </div>
         {contextStatus.earlierDeadlineMentions.length > 0 && (
           <div>
-            <strong>Earlier decision context (preserved):</strong> original approved interpretation
-            references {contextStatus.earlierDeadlineMentions.join(', ')} timing
+            <strong>Earlier wording:</strong> references{' '}
+            {contextStatus.earlierDeadlineMentions.join(', ')} timing
             {originalWording ? ` — ${originalWording}` : ''}.
           </div>
         )}
         {contextStatus.currentDeadlineContext.length > 0 && (
           <div>
-            <strong>Current approved deadline context:</strong>{' '}
+            <strong>Current deadline:</strong>{' '}
             {contextStatus.currentDeadlineContext
               .map((d) => `${d.requirement_id} — ${d.description}`)
               .join('; ')}
-            . The earlier decision context and current approved deadline are distinct; the earlier
-            wording is preserved.
+            .
           </div>
         )}
         {contextStatus.earlierDeadlineMentions.length === 0 && originalWording && (
           <div>
-            <strong>Original approved interpretation wording (preserved):</strong>{' '}
-            {originalWording}
+            <strong>Original wording:</strong> {originalWording}
           </div>
         )}
-        <div>
-          The original interpretation and source quote are preserved and not rewritten or
-          reconfirmed by the client.
-        </div>
       </div>
     );
   };
@@ -166,23 +161,26 @@ export const BriefPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">
-            Approved Project Brief &amp; Deliverables Checklist
-          </h1>
+          <h1 className="text-2xl font-bold text-slate-900">Approved Project Brief</h1>
           <p className="text-sm text-slate-600">
-            Generated strictly from human-approved project context. Unapproved interpretations and
-            unresolved items stay strictly isolated.
+            Approved requirements and decisions only.
           </p>
         </div>
         {data && (
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            <Link
+              to="/replay"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              ← Decision Replay
+            </Link>
             <button
               type="button"
               onClick={handleCopy}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50"
             >
               <Copy className="w-3.5 h-3.5" />
-              <span>{copied ? 'Copied Markdown' : 'Copy Markdown'}</span>
+              <span>{copied ? 'Copied' : 'Copy'}</span>
             </button>
             <button
               type="button"
@@ -190,7 +188,7 @@ export const BriefPage: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Export .md</span>
+              <span>Download (.md)</span>
             </button>
           </div>
         )}
@@ -211,7 +209,7 @@ export const BriefPage: React.FC = () => {
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
                     <FileCheck2 className="w-4 h-4 text-blue-700" />
-                    <span>Editable Project Overview (v{data.brief.version})</span>
+                    <span>Project Overview (v{data.brief.version})</span>
                   </h3>
                   <button
                     type="button"
@@ -285,7 +283,7 @@ export const BriefPage: React.FC = () => {
               {/* Deliverables Checklist */}
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Actionable Deliverables Checklist ({data.brief.deliverables_checklist.length})
+                  Deliverables Checklist ({data.brief.deliverables_checklist.length})
                 </h3>
                 {data.brief.deliverables_checklist.length === 0 ? (
                   <p className="text-xs text-slate-500">No approved deliverables yet.</p>
@@ -305,12 +303,9 @@ export const BriefPage: React.FC = () => {
               {/* Unresolved Questions Strictly Separated */}
               <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-5 space-y-2">
                 <h3 className="text-sm font-semibold text-amber-900">
-                  Unresolved Questions &amp; Excluded Scope ({data.brief.unresolved_questions.length})
+                  Open Questions — Not Yet Approved ({data.brief.unresolved_questions.length})
                 </h3>
-                <p className="text-xs text-amber-800">
-                  These items are NOT confirmed scope and must be clarified or approved before
-                  development.
-                </p>
+                <p className="text-xs text-amber-800">Not confirmed scope.</p>
                 <ul className="list-disc pl-5 text-xs text-amber-900 space-y-1">
                   {data.brief.unresolved_questions.map((uq, i) => (
                     <li key={i}>
@@ -432,9 +427,7 @@ export const BriefPage: React.FC = () => {
                     {clarificationDecisions.length})
                   </h4>
                   <p className="text-[11px] text-amber-900">
-                    Recorded clarification requests are preserved as historical human decisions.
-                    They do not approve scope, do not count as approved interpretations, and do not
-                    imply client reconfirmation.
+                    Pending client answer — not approved scope.
                   </p>
                   {clarificationDecisions.length === 0 ? (
                     <p className="text-xs text-amber-900/80">

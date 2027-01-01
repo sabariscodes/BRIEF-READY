@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, Loader2, ShieldCheck, Split } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Loader2, ShieldAlert, ShieldCheck, Split } from 'lucide-react';
 import { extractApiError, validateContext } from '../api/client';
 import { useProjectStore } from '../context/ProjectContext';
 import {
@@ -29,6 +29,11 @@ export const AnalysisPage: React.FC = () => {
       ? activeProject.requirements
       : activeProject.requirements.filter((r) => r.state === filter);
 
+  const firstUnclear = activeProject.requirements.find((r) => r.state === 'Unclear');
+  const nextReadingsPath = firstUnclear
+    ? `/readings?req=${firstUnclear.requirement_id}`
+    : '/readings';
+
   const handleValidate = async () => {
     setError(null);
     setLoading(true);
@@ -48,12 +53,9 @@ export const AnalysisPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">
-            Requirement Analysis &amp; Evidence Verification (Module 1)
-          </h1>
+          <h1 className="text-2xl font-bold text-slate-900">Requirements &amp; Quote Checks</h1>
           <p className="text-sm text-slate-600">
-            Classification states (Confirmed / Unclear / Missing / Conflict) are strictly separated
-            from human approval status.
+            Verify requirement clarity and source quotes before approval.
           </p>
         </div>
         <button
@@ -63,7 +65,7 @@ export const AnalysisPage: React.FC = () => {
           className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800 disabled:opacity-60"
         >
           {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-          <span>Run Deterministic Validation (/validate)</span>
+          <span>Check Quotes &amp; Links</span>
         </button>
       </div>
 
@@ -80,7 +82,7 @@ export const AnalysisPage: React.FC = () => {
           <div className="font-semibold flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4" />
             <span>
-              Validation complete — Graph Valid: {validResult ? 'Yes' : 'Errors Detected'} ({issues.length} issue(s))
+              {validResult ? 'All checks passed' : 'Issues found'} ({issues.length} issue(s))
             </span>
           </div>
           {issues.length > 0 && (
@@ -94,6 +96,14 @@ export const AnalysisPage: React.FC = () => {
           )}
         </div>
       )}
+
+      {/* Compact State Legend */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+        <span><strong className="text-emerald-700">Confirmed:</strong> clear</span>
+        <span><strong className="text-amber-700">Unclear:</strong> vague</span>
+        <span><strong className="text-slate-800">Missing:</strong> left out</span>
+        <span><strong className="text-red-700">Conflict:</strong> clashes</span>
+      </div>
 
       {/* Filter Tabs */}
       <div className="flex flex-wrap gap-2">
@@ -141,7 +151,15 @@ export const AnalysisPage: React.FC = () => {
                 <h3 className="text-base font-semibold text-slate-900">{req.title}</h3>
               </div>
 
-              {(req.state === 'Unclear' || req.ambiguous_terms.length > 0) && (
+              {req.state === 'Conflict' ? (
+                <Link
+                  to="/conflicts"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-700 text-white text-xs font-semibold hover:bg-red-800"
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  <span>Resolve Conflict</span>
+                </Link>
+              ) : req.state === 'Unclear' || req.ambiguous_terms.length > 0 ? (
                 <Link
                   to={`/readings?req=${req.requirement_id}`}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800"
@@ -149,38 +167,73 @@ export const AnalysisPage: React.FC = () => {
                   <Split className="w-3.5 h-3.5" />
                   <span>Open Two Readings</span>
                 </Link>
-              )}
+              ) : req.state === 'Missing' ? (
+                <Link
+                  to={`/readings?req=${req.requirement_id}`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50"
+                >
+                  <Split className="w-3.5 h-3.5" />
+                  <span>Compare Options</span>
+                </Link>
+              ) : null}
             </div>
 
             <p className="text-sm text-slate-700">{req.description}</p>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs bg-slate-50 border border-slate-200 rounded-lg p-3">
               <div>
-                <span className="font-semibold text-slate-600">Verbatim Source Quote: </span>
+                <span className="font-semibold text-slate-600">Quote: </span>
                 <span className="italic text-slate-800">
-                  {req.source_quote ? `"${req.source_quote}"` : '(none — Missing requirement)'}
+                  {req.source_quote ? `"${req.source_quote}"` : 'Not mentioned'}
                 </span>
                 {req.verification_note && (
-                  <p className="text-red-700 mt-1 font-medium">{req.verification_note}</p>
+                  <p
+                    className={`mt-1 font-medium ${
+                      req.state === 'Missing'
+                        ? 'text-slate-600'
+                        : req.quote_verified
+                          ? 'text-amber-800'
+                          : 'text-red-700'
+                    }`}
+                  >
+                    {req.verification_note}
+                  </p>
                 )}
               </div>
               <div className="space-y-1">
                 <div>
                   <span className="font-semibold text-slate-600">Depends On: </span>
                   <span className="font-mono text-slate-800">
-                    {req.depends_on.length > 0 ? req.depends_on.join(', ') : 'None'}
+                    {req.depends_on.length > 0 ? req.depends_on.join(', ') : '—'}
                   </span>
                 </div>
                 <div>
-                  <span className="font-semibold text-slate-600">Ambiguous Terms: </span>
+                  <span className="font-semibold text-slate-600">Vague Terms: </span>
                   <span className="text-slate-800">
-                    {req.ambiguous_terms.length > 0 ? req.ambiguous_terms.join(', ') : 'None flagged'}
+                    {req.ambiguous_terms.length > 0 ? req.ambiguous_terms.join(', ') : '—'}
                   </span>
                 </div>
               </div>
             </div>
           </div>
         ))}
+      </div>
+
+      {/* Flow Navigation */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
+        <Link
+          to="/intake"
+          className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
+        >
+          ← Add More Client Notes
+        </Link>
+        <Link
+          to={nextReadingsPath}
+          className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800"
+        >
+          <span>Next: Compare Two Readings</span>
+          <ArrowRight className="w-4 h-4" />
+        </Link>
       </div>
     </div>
   );

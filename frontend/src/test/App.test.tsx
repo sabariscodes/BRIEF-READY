@@ -118,11 +118,13 @@ describe('BriefReady Frontend Application', () => {
   it('renders dashboard and loads Seed Demo Project explicitly badged as DEMO DATA', async () => {
     const user = userEvent.setup();
     renderApp('/');
+    const primaryNav = screen.getByRole('navigation', { name: /Primary Navigation/i });
+    expect(within(primaryNav).getAllByRole('link')).toHaveLength(6);
     expect(screen.getByText(/Project Decision Dashboard/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /Load Seed Demo Project \(Demo Data\)/i }));
     await waitFor(() => {
-      expect(screen.getByText(/SEED DEMO DATA \(NOT LIVE GEMINI\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/SEED DEMO DATA \(NOT LIVE AI\)/i)).toBeInTheDocument();
       expect(screen.getByText(/Assumption Meter/i)).toBeInTheDocument();
       expect(screen.getByText(/68.5 \/ 100/)).toBeInTheDocument();
     });
@@ -148,11 +150,11 @@ describe('BriefReady Frontend Application', () => {
     });
 
     renderApp('/intake');
-    await user.click(screen.getByRole('button', { name: /Run M1 Extraction/i }));
+    await user.click(screen.getByRole('button', { name: /Extract Requirements/i }));
     expect(screen.getByRole('alert')).toHaveTextContent(/EMPTY_INPUT/);
 
     await user.click(screen.getByRole('button', { name: /Insert Sample Client Text/i }));
-    await user.click(screen.getByRole('button', { name: /Run M1 Extraction/i }));
+    await user.click(screen.getByRole('button', { name: /Extract Requirements/i }));
 
     await waitFor(() => {
       expect(mockedClient.analyzeRequest).toHaveBeenCalledTimes(1);
@@ -407,7 +409,7 @@ describe('BriefReady Frontend Application', () => {
     expect(warningCard).toHaveTextContent(
       /original interpretation and source quote are preserved/i
     );
-    expect(warningCard).toHaveTextContent(/not rewritten or reconfirmed by the client/i);
+    expect(warningCard).toHaveTextContent(/not (been )?rewritten or reconfirmed by the client/i);
   });
 
   it('warns when an approved Reading A interpretation was created in an earlier project context', async () => {
@@ -445,7 +447,7 @@ describe('BriefReady Frontend Application', () => {
     expect(screen.getByText(/15-day deadline/i)).toBeInTheDocument();
     expect(screen.getAllByText(/Original decision context/i).length).toBeGreaterThan(0);
 
-    await user.click(screen.getByRole('link', { name: /Decision Support/i }));
+    await user.click(screen.getByRole('link', { name: /^Decision Support$/i }));
     await waitFor(() => {
       expect(
         screen.getByText(/Approved interpretation used an earlier project context/i)
@@ -593,7 +595,7 @@ describe('BriefReady Frontend Application', () => {
       },
     });
 
-    await user.click(screen.getByRole('link', { name: /Scope Diff & Approval/i }));
+    await user.click(screen.getByRole('link', { name: /Changes & Diff/i }));
     await user.click(screen.getByRole('button', { name: /Compute \/ Refresh Scope Diff/i }));
     await waitFor(() => {
       expect(screen.getByText(/^DIFF-04$/i)).toBeInTheDocument();

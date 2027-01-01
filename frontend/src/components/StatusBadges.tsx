@@ -82,7 +82,7 @@ export const QuoteVerifiedBadge: React.FC<{ verified: boolean; state: Requiremen
   if (state === 'Missing' && !verified) {
     return (
       <span className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium rounded bg-slate-100 text-slate-600 border border-slate-200">
-        Omitted in source
+        Not in text
       </span>
     );
   }
@@ -94,7 +94,7 @@ export const QuoteVerifiedBadge: React.FC<{ verified: boolean; state: Requiremen
   ) : (
     <span className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-semibold rounded bg-red-50 text-red-800 border border-red-200">
       <AlertTriangle className="w-3.5 h-3.5" />
-      <span>Unverified Quote (Flagged)</span>
+      <span>Unverified Quote</span>
     </span>
   );
 };
@@ -113,9 +113,10 @@ export const ErrorAlert: React.FC<{ error: { code: string; message: string } | n
         <div className="font-semibold">
           [{error.code}] {error.message}
         </div>
-        {error.code === 'GEMINI_API_KEY_MISSING' && (
+        {(error.code === 'GEMINI_API_KEY_MISSING' || error.code === 'GROQ_API_KEY_MISSING') && (
           <p className="text-xs text-red-800">
-            Configure <code className="px-1 py-0.5 bg-red-100 rounded">GEMINI_API_KEY</code> in{' '}
+            Configure <code className="px-1 py-0.5 bg-red-100 rounded">GROQ_API_KEY</code> (or{' '}
+            <code className="px-1 py-0.5 bg-red-100 rounded">GEMINI_API_KEY</code>) in{' '}
             <code className="px-1 py-0.5 bg-red-100 rounded">backend/.env</code> and restart the
             FastAPI server, or load the Seed Demo Project from the Dashboard to test the deterministic
             decision loop.
@@ -129,10 +130,8 @@ export const ErrorAlert: React.FC<{ error: { code: string; message: string } | n
 export const EmptyProjectBanner: React.FC<{ onLoadDemo: () => void }> = ({ onLoadDemo }) => (
   <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-4">
     <h2 className="text-lg font-semibold text-slate-900">No Active Project Selected</h2>
-    <p className="text-sm text-slate-600 max-w-xl mx-auto">
-      Start by pasting raw client messages in New Project Intake (live Gemini analysis) or load the
-      explicitly labeled Seed Demo Walkthrough to explore Two Readings, Conflict Cards, Scope Diff,
-      and Decision Replay.
+    <p className="text-sm text-slate-600 max-w-md mx-auto">
+      Paste client notes or load the demo project to start.
     </p>
     <div className="flex flex-wrap justify-center gap-3">
       <Link

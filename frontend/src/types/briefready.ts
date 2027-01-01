@@ -271,6 +271,11 @@ export interface HealthResponse {
   status: string;
   service: string;
   version: string;
+  llm_provider?: string;
+  llm_configured?: boolean;
+  llm_model?: string;
+  groq_configured?: boolean;
+  groq_model?: string;
   gemini_configured: boolean;
   gemini_model: string;
 }

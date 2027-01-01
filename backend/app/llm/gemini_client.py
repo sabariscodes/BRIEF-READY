@@ -47,6 +47,8 @@ def _wrap_untrusted_data(label: str, payload: dict[str, Any]) -> str:
 
 
 class LLMClientProtocol(Protocol):
+    provider_name: str
+
     async def extract_requirements(self, raw_text: str) -> dict[str, Any]: ...
     async def generate_two_readings(
         self, requirement: RequirementNode, all_requirements: list[RequirementNode]
@@ -59,6 +61,7 @@ class LLMClientProtocol(Protocol):
 class GeminiClient:
     """Backend-only structured JSON client for the Google Gemini REST API."""
 
+    provider_name = "Gemini"
     BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
     def __init__(
@@ -217,7 +220,28 @@ class GeminiClient:
             + "\n\n"
             + "You are BriefReady's Requirement Intelligence Extraction Engine (Module 1). "
             "Convert raw unstructured client text into structured JSON. "
-            "NEVER smooth over ambiguity or invent unstated facts. "
+            "NEVER smooth over ambiguity or invent unstated facts.\n\n"
+            "STRICT CLASSIFICATION RULES (follow precisely):\n"
+            "1. Confirmed: Explicitly stated AND concrete/unambiguous in scope (no subjective adjectives "
+            "like 'simple', 'modern', 'fast', 'secure', 'easy', 'scalable', 'intuitive', 'flexible', "
+            "'clean', 'ASAP', 'smooth' left unquantified). Example: 'e-commerce website', 'add items to a cart', "
+            "'launch target is 6 weeks'. MUST include exact verbatim `source_quote`.\n"
+            "2. Unclear: Mentioned in the client text WITH an exact verbatim `source_quote`, BUT contains "
+            "subjective/vague words or leaves architectural/scope choices open (e.g. 'simple checkout process' "
+            "hides guest vs account checkout; 'secure payments' lacks auth/PCI/gateway details; 'fast delivery' "
+            "lacks a numeric SLA/timeframe; 'modern design' lacks UI guidelines). Put every vague word in "
+            "`ambiguous_terms`.\n"
+            "3. Missing: Critical requirements, roles, constraints, integrations, or acceptance criteria that "
+            "the client did NOT mention at all but are required to scope and build the requested system. "
+            "Always emit 2 to 4 concrete Missing items for brief requests (e.g. payment gateway provider, "
+            "guest vs account login rules, admin/refund workflow, delivery SLA/regions, hosting or deadline). "
+            "MUST use `source_quote`: \"\" (empty string) and `state`: \"Missing\".\n"
+            "4. Conflict: Two statements inside the input directly contradict each other.\n\n"
+            "SEPARATION RULE: If a sentence pairs a clear deliverable with a vague modifier (like "
+            "'modern e-commerce website'), extract the concrete deliverable as Confirmed ('e-commerce website', "
+            "`ambiguous_terms`: []) and extract the vague items ('simple checkout process', 'secure payments', "
+            "'fast delivery', 'modern design') as Unclear with accurate categories (`functional`, `non_functional`, "
+            "`role`, `constraint`, `deadline`, `deliverable`).\n\n"
             "For every extracted item, include an exact verbatim substring from the input as `source_quote` "
             "(empty string ONLY for Missing requirements omitted by the client). "
             "Return JSON with shape:\n"
@@ -226,7 +250,7 @@ class GeminiClient:
             "    {\n"
             '      "requirement_id": "REQ-01",\n'
             '      "title": "short title",\n'
-            '      "description": "clear requirement statement",\n'
+            '      "description": "clear requirement statement (for Unclear, note what decision is open; for Missing, note what is omitted)",\n'
             '      "category": "functional|non_functional|role|constraint|deadline|deliverable",\n'
             '      "source_quote": "verbatim substring from client text or empty for Missing",\n'
             '      "state": "Confirmed|Unclear|Missing|Conflict",\n'

@@ -1,6 +1,6 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { Check, Loader2, Sparkles, Split } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { ArrowRight, Check, Loader2, Sparkles, Split } from 'lucide-react';
 import { extractApiError, runReadingsEndpoint } from '../api/client';
 import { useProjectStore } from '../context/ProjectContext';
 import {
@@ -28,9 +28,16 @@ export const ReadingsPage: React.FC = () => {
   }, [activeProject]);
 
   const [selectedReqId, setSelectedReqId] = useState<string>(initialReq || '');
+
+  useEffect(() => {
+    const reqParam = searchParams.get('req');
+    if (reqParam) {
+      setSelectedReqId(reqParam);
+    }
+  }, [searchParams]);
   const [customText, setCustomText] = useState('');
   const [showCustom, setShowCustom] = useState(false);
-  const [rationale, setRationale] = useState('Confirmed with project priorities.');
+  const [rationale, setRationale] = useState('');
   const [owner, setOwner] = useState('Rajeswaran D');
   const [loading, setLoading] = useState(false);
   const [submittingChoice, setSubmittingChoice] = useState<ReviewStatus | null>(null);
@@ -122,12 +129,9 @@ export const ReadingsPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">
-            Two Readings &amp; Deterministic Scope Consequences (Module 2)
-          </h1>
+          <h1 className="text-2xl font-bold text-slate-900">Two Readings Comparison</h1>
           <p className="text-sm text-slate-600">
-            Compare plausible interpretations side-by-side. Screen, table, and dependency counts are
-            computed strictly from the Python requirement graph.
+            Compare two options and their scope impact.
           </p>
         </div>
 
@@ -159,8 +163,22 @@ export const ReadingsPage: React.FC = () => {
 
       <ErrorAlert error={error} />
       {notice && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-emerald-900 font-medium">
-          {notice}
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-emerald-900 font-medium flex flex-wrap items-center justify-between gap-3">
+          <span>{notice}</span>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              to={`/decisions?req=${activeReqId}`}
+              className="px-3 py-1 rounded bg-white border border-emerald-300 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+            >
+              View Trade-Offs
+            </Link>
+            <Link
+              to="/updates"
+              className="inline-flex items-center gap-1 px-3 py-1 rounded bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800"
+            >
+              Next: Client Reply <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
         </div>
       )}
 
@@ -174,8 +192,7 @@ export const ReadingsPage: React.FC = () => {
           </div>
           <p>{interpretationContext.message}</p>
           <p className="text-xs text-amber-900">
-            The original approved decision wording and evidence are preserved below and are not
-            rewritten or replaced by a fabricated client decision.
+            Original approved decision wording and evidence are preserved below.
           </p>
         </div>
       )}
@@ -202,10 +219,11 @@ export const ReadingsPage: React.FC = () => {
           </div>
           {currentInterp && (
             <div className="flex items-center gap-3 text-xs">
-              <span className="px-2.5 py-1 rounded bg-blue-50 text-blue-800 border border-blue-200 font-semibold">
-                Priority P = {currentInterp.scope_strip.priority_score_p.toFixed(2)} (B=
-                {currentInterp.scope_strip.blocking_impact_b.toFixed(2)}, D=
-                {currentInterp.scope_strip.scope_divergence_d.toFixed(2)})
+              <span
+                className="px-2.5 py-1 rounded bg-blue-50 text-blue-800 border border-blue-200 font-semibold"
+                title={`Blocking ${currentInterp.scope_strip.blocking_impact_b.toFixed(2)} · Scope Gap ${currentInterp.scope_strip.scope_divergence_d.toFixed(2)}`}
+              >
+                Priority {currentInterp.scope_strip.priority_score_p.toFixed(2)}
               </span>
               <span className="px-2.5 py-1 rounded bg-slate-100 text-slate-700 border border-slate-200 font-medium">
                 Status: {currentInterp.review_status}
@@ -222,8 +240,7 @@ export const ReadingsPage: React.FC = () => {
             No Two Readings Generated for {activeReqId} Yet
           </h3>
           <p className="text-sm text-slate-600 max-w-lg mx-auto">
-            Click <strong>Generate Two Readings</strong> to ask Gemini for Reading A vs. Reading B
-            while Python calculates graph-based screen, table, and dependency consequences.
+            Generate two practical options to compare scope impact side-by-side.
           </p>
         </div>
       ) : (
@@ -267,15 +284,13 @@ export const ReadingsPage: React.FC = () => {
 
               <div className="space-y-3">
                 <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs">
-                  <div className="font-semibold text-slate-700 mb-1">
-                    Graph-Computed Scope Strip (Python)
-                  </div>
+                  <div className="font-semibold text-slate-700 mb-1">Scope Impact</div>
                   <div className="flex flex-wrap gap-3 font-mono text-slate-900">
-                    <span>+{currentInterp.scope_strip.reading_a_screens} Screens</span>
+                    <span>+{currentInterp.scope_strip.reading_a_screens} screens</span>
                     <span>•</span>
-                    <span>+{currentInterp.scope_strip.reading_a_tables} Auth/DB Tables</span>
+                    <span>+{currentInterp.scope_strip.reading_a_tables} tables</span>
                     <span>•</span>
-                    <span>{currentInterp.scope_strip.reading_a_dependencies} Dep Edges</span>
+                    <span>{currentInterp.scope_strip.reading_a_dependencies} deps</span>
                   </div>
                 </div>
                 <button
@@ -327,15 +342,13 @@ export const ReadingsPage: React.FC = () => {
 
               <div className="space-y-3">
                 <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs">
-                  <div className="font-semibold text-slate-700 mb-1">
-                    Graph-Computed Scope Strip (Python)
-                  </div>
+                  <div className="font-semibold text-slate-700 mb-1">Scope Impact</div>
                   <div className="flex flex-wrap gap-3 font-mono text-slate-900">
-                    <span>+{currentInterp.scope_strip.reading_b_screens} Screens</span>
+                    <span>+{currentInterp.scope_strip.reading_b_screens} screens</span>
                     <span>•</span>
-                    <span>+{currentInterp.scope_strip.reading_b_tables} Auth/DB Tables</span>
+                    <span>+{currentInterp.scope_strip.reading_b_tables} tables</span>
                     <span>•</span>
-                    <span>{currentInterp.scope_strip.reading_b_dependencies} Dep Edges</span>
+                    <span>{currentInterp.scope_strip.reading_b_dependencies} deps</span>
                   </div>
                 </div>
                 <button
@@ -355,12 +368,13 @@ export const ReadingsPage: React.FC = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Decision Rationale
+                  Reason
                 </label>
                 <input
                   type="text"
                   value={rationale}
                   onChange={(e) => setRationale(e.target.value)}
+                  placeholder="Brief reason for this choice..."
                   className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
                 />
               </div>
@@ -378,9 +392,7 @@ export const ReadingsPage: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
-              <span className="text-xs font-semibold text-slate-600">
-                Non-Binary Decision Controls:
-              </span>
+              <span className="text-xs font-semibold text-slate-600">More options:</span>
               <button
                 type="button"
                 disabled={loading}
@@ -434,6 +446,31 @@ export const ReadingsPage: React.FC = () => {
           </div>
         </>
       )}
+
+      {/* Flow Navigation */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
+        <Link
+          to="/analysis"
+          className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
+        >
+          ← Back to Requirements
+        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link
+            to={activeReqId ? `/decisions?req=${activeReqId}` : '/decisions'}
+            className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-800 hover:bg-slate-50"
+          >
+            Open Decision Support
+          </Link>
+          <Link
+            to="/updates"
+            className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800"
+          >
+            <span>Next: Client Reply</span>
+            <ArrowRight className="w-4 h-4" />
+          </Link>
+        </div>
+      </div>
     </div>
   );
 };
