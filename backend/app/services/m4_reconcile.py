@@ -83,16 +83,89 @@ def _approved_reading_payloads(ctx: Any) -> tuple[list[dict[str, Any]], list[dic
     return interp_payloads, dec_payloads
 
 
+_STEM_MAP = {
+    "saved": "save",
+    "saving": "save",
+    "saves": "save",
+    "addresses": "address",
+    "accounts": "account",
+    "orders": "order",
+    "tracking": "track",
+    "tracked": "track",
+    "tracks": "track",
+    "payments": "payment",
+    "refunds": "refund",
+    "refunded": "refund",
+    "refunding": "refund",
+    "logins": "login",
+    "purchases": "purchase",
+    "purchased": "purchase",
+    "registered": "register",
+    "registering": "register",
+    "registration": "register",
+    "histories": "history",
+    "profiles": "profile",
+    "dashboards": "dashboard",
+    "inventories": "inventory",
+    "notifications": "notification",
+}
+
+_STANDALONE_AUTH_STEMS = frozenset({"account", "login", "register", "password", "history"})
+
+
+def _stem_token(word: str) -> str:
+    low = word.casefold()
+    if low in _STEM_MAP:
+        return _STEM_MAP[low]
+    if low.endswith("ies") and len(low) > 5:
+        return low[:-3] + "y"
+    if low.endswith("es") and len(low) > 5:
+        return low[:-2]
+    if low.endswith("s") and not low.endswith("ss") and len(low) > 4:
+        return low[:-1]
+    return low
+
+
+def _affirmative_reply_text(reply_text: str) -> str:
+    """Drop negated sentences and comma-separated negated lists while keeping affirmative clauses."""
+    kept: list[str] = []
+    for sentence in re.split(r"[.;\n]+", reply_text.casefold()):
+        sent = sentence.strip()
+        if not sent:
+            continue
+        # Cut off trailing exclusion clauses ("without customer accounts or order history")
+        sent = re.split(
+            r"\b(?:without|no need for|instead of|rather than|excludes?|excluding|except)\b",
+            sent,
+            maxsplit=1,
+        )[0].strip()
+        if not sent:
+            continue
+        # If the sentence begins with or contains a negation introducing a list
+        # ("No accounts, saved addresses, or order tracking please"), drop the negated
+        # segment while preserving any affirmative pivot (", just ...", ", but ...", ", however ...").
+        neg_match = re.search(
+            r"(?:^|\b)(?:no|not|never|don't|do not|skip|avoid)\s+\w+",
+            sent,
+        )
+        if neg_match:
+            before = sent[: neg_match.start()].strip(" ,")
+            if before:
+                kept.append(before)
+            pivot = re.search(r",\s*(?:just|but|only|however)\b(.+)", sent[neg_match.start() :])
+            if pivot:
+                kept.append(pivot.group(1).strip())
+            continue
+        kept.append(sent)
+    return " ".join(kept)
+
+
 def _reply_hits_exclusion(reply_text: str, exclusions: list[str]) -> str | None:
     """Deterministically detect if an affirmative reply requests a concept excluded by an approved reading."""
-    low_reply = reply_text.casefold()
-    affirmative = " ".join(
-        re.split(r"\b(?:without|no need for|instead of|rather than)\b", seg, maxsplit=1)[0]
-        for seg in re.split(r"[.;,\n]+", low_reply)
-        if not re.search(r"(?:^|\s)(?:no|not|never|don't|do not|skip|avoid)\s+\w+", seg)
-    )
-    reply_tokens = set(re.findall(r"[a-z]{3,}", affirmative))
-    norm_reply = {t.rstrip("s") if len(t) > 4 else t for t in reply_tokens}
+    affirmative = _affirmative_reply_text(reply_text)
+    if not affirmative:
+        return None
+    norm_reply = {_stem_token(t) for t in re.findall(r"[a-z]{3,}", affirmative)}
 
     for excl in exclusions:
         words = [
@@ -101,20 +174,65 @@ def _reply_hits_exclusion(reply_text: str, exclusions: list[str]) -> str | None:
         ]
         if not words:
             continue
-        norm_words = [w.rstrip("s") if len(w) > 4 else w for w in words]
-        matched = [w for w, nw in zip(words, norm_words) if nw in norm_reply]
-        if len(words) == 1 and matched:
+        norm_words = [_stem_token(w) for w in words]
+        matched = [nw for nw in norm_words if nw in norm_reply]
+        if len(norm_words) == 1 and matched:
             return excl
-        if len(words) >= 2 and (
-            len(matched) >= 2
-            or any(
-                k in norm_reply
-                for k in ("account", "login", "register", "registration", "password", "history", "tracking", "refund", "admin")
-                if k in norm_words
-            )
+        if len(norm_words) >= 2 and (
+            len(set(matched)) >= 2
+            or any(nw in _STANDALONE_AUTH_STEMS for nw in matched)
         ):
             return excl
     return None
+
+
+_SLA_TOPIC_KEYWORDS = frozenset(
+    {"delivery", "deliver", "shipping", "sla", "launch", "deadline", "timeline", "response", "load"}
+)
+
+_SLA_DURATION_RE = re.compile(
+    r"\b(same[-\s]?day|next[-\s]?day|\d+\s*(?:business\s+)?(?:ms|milliseconds?|s|sec|seconds?|min|minutes?|hr|hours?|days?|weeks?|months?))\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_sla_tokens(text: str) -> list[str]:
+    found: list[str] = []
+    for match in _SLA_DURATION_RE.findall(text):
+        norm = re.sub(r"\s+", " ", match.strip().casefold().replace("-", " "))
+        norm = norm.replace("business ", "")
+        # Normalize simple singular/plural
+        if norm.endswith("s") and not norm.endswith("ms") and len(norm) > 3:
+            norm = norm[:-1]
+        if norm not in found:
+            found.append(norm)
+    return found
+
+
+def _detect_sla_conflict(reply_text: str, req_node: RequirementNode) -> tuple[str, str] | None:
+    """Detect when a follow-up reply changes an approved numeric SLA/deadline on the same topic."""
+    if req_node.category not in ("non_functional", "deadline", "deliverable", "constraint"):
+        return None
+    approved_tokens = _extract_sla_tokens(f"{req_node.description} {req_node.source_quote}")
+    if not approved_tokens:
+        return None
+    affirmative = _affirmative_reply_text(reply_text)
+    if not affirmative:
+        return None
+    reply_tokens = _extract_sla_tokens(affirmative)
+    if not reply_tokens:
+        return None
+    # Require overlapping topic keyword between requirement and reply
+    req_words = {_stem_token(w) for w in re.findall(r"[a-z]{3,}", f"{req_node.title} {req_node.description}".casefold())}
+    reply_words = {_stem_token(w) for w in re.findall(r"[a-z]{3,}", affirmative)}
+    topic_hits = (req_words & reply_words) & {_stem_token(t) for t in _SLA_TOPIC_KEYWORDS}
+    if not topic_hits:
+        return None
+    approved_set = set(approved_tokens)
+    conflicting = [tok for tok in reply_tokens if tok not in approved_set]
+    if not conflicting:
+        return None
+    return approved_tokens[0], conflicting[0]
 
 
 async def run_m4_reconcile(
@@ -672,6 +790,69 @@ async def run_m4_reconcile(
             previous_state=previous_state,
             proposed_resolution=(
                 "Keep the earlier approved reading or adopt the expanded scope via Scope Diff."
+            ),
+            status="Open",
+        )
+        new_conflicts.append(card)
+        conflict_target_ids.add(existing_node.requirement_id)
+        diff_lines.append(
+            ScopeDiffLine(
+                requirement_id=existing_node.requirement_id,
+                title=existing_node.title,
+                change_type="conflicting",
+                previous_text=existing_node.description,
+                proposed_text=req.reply_text.strip(),
+                previous_state=existing_node.state,
+                proposed_state="Conflict",
+                source_quote=req.reply_text.strip(),
+                quote_verified=True,
+                downstream_impact=downstream,
+                conflict_id=conflict_id,
+                change_reason=f"Conflict {conflict_id}: {conflict_expl}",
+            )
+        )
+
+    # Deterministic SLA/deadline guard: catch approved numeric timeline shifts
+    # (e.g., "5 business days" -> "same-day") even if the LLM missed them.
+    for idx, existing_node in enumerate(current_reqs):
+        if existing_node.requirement_id in conflict_target_ids:
+            continue
+        if existing_node.approval_status != "Approved":
+            continue
+        sla_hit = _detect_sla_conflict(req.reply_text, existing_node)
+        if sla_hit is None:
+            continue
+        old_sla, new_sla = sla_hit
+        conflict_id = f"CONF-{len(ctx.conflicts) + len(new_conflicts) + 1:02d}"
+        previous_state = existing_node.state
+        if previous_state == "Conflict":
+            previous_state = next(
+                (rev.state for rev in reversed(existing_node.history) if rev.state != "Conflict"),
+                previous_state,
+            )
+        downstream = get_downstream_dependents(existing_node.requirement_id, current_reqs)
+        current_reqs[idx] = existing_node.model_copy(update={"state": "Conflict"})
+        proposed_reqs[idx] = existing_node.model_copy(update={"state": "Conflict"})
+        touched_ids.add(existing_node.requirement_id)
+        conflict_expl = (
+            f"Client reply changes approved target from '{old_sla}' to '{new_sla}' on "
+            f"{existing_node.requirement_id}."
+        )
+        card = ConflictCard(
+            conflict_id=conflict_id,
+            affected_requirement_ids=[existing_node.requirement_id, *downstream],
+            original_approved_statement=(
+                f"{existing_node.description} (quote: {existing_node.source_quote or existing_node.title})"
+            ),
+            new_client_statement=req.reply_text.strip(),
+            new_input_id=input_id,
+            new_quote_verified=True,
+            conflict_explanation=conflict_expl,
+            downstream_impact=downstream,
+            current_version=existing_node.version,
+            previous_state=previous_state,
+            proposed_resolution=(
+                f"Keep approved '{old_sla}' target or approve '{new_sla}' via Scope Diff."
             ),
             status="Open",
         )

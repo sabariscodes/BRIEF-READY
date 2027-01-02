@@ -22,10 +22,11 @@ BriefReady is an AI-powered requirement intelligence and decision-support platfo
 ## Running Locally
 
 ### 1. Backend (Python 3.12 + FastAPI + Pydantic v2)
-1. Copy `backend/.env.example` to `backend/.env` and set your backend-only `GEMINI_API_KEY`:
+1. Copy `backend/.env.example` to `backend/.env` and set your backend-only `GROQ_API_KEY` (or optional `GEMINI_API_KEY`):
    ```powershell
    Copy-Item backend\.env.example backend\.env
    ```
+   `LLM_PROVIDER=auto` uses Groq (`openai/gpt-oss-120b`) when `GROQ_API_KEY` is set, or falls back to Google Gemini (`gemini-2.5-flash`).
 2. Start the FastAPI server:
    ```powershell
    cd backend

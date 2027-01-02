@@ -20,6 +20,10 @@ export const ConflictsPage: React.FC = () => {
     return <EmptyProjectBanner onLoadDemo={loadSeedDemo} />;
   }
 
+  const stagedChangeCount = activeProject.pending_diff
+    ? activeProject.pending_diff.lines.filter((l) => l.change_type !== 'unchanged').length
+    : 0;
+
   const resolveConflict = async (conflictId: string, resolution: ConflictResolutionAction) => {
     if (resolvingRef.current) return;
     setError(null);
@@ -110,13 +114,44 @@ export const ConflictsPage: React.FC = () => {
         <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-3">
           <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
           <div className="text-base font-semibold text-slate-900">No Conflicts Detected</div>
-          <p className="text-sm text-slate-600">No conflicts detected.</p>
-          <Link
-            to="/updates"
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800"
-          >
-            Add Follow-Up Client Reply <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
+          <p className="text-sm text-slate-600">
+            {stagedChangeCount > 0
+              ? `${stagedChangeCount} non-conflicting staged change(s) are waiting in Scope Diff.`
+              : 'All requirements are clear of contradictions.'}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {stagedChangeCount > 0 ? (
+              <Link
+                to="/diff"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800"
+              >
+                Review Scope Diff ({stagedChangeCount}) <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            ) : (
+              <Link
+                to="/diff"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50"
+              >
+                Open Scope Diff
+              </Link>
+            )}
+            <Link
+              to="/updates"
+              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold ${
+                stagedChangeCount > 0
+                  ? 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                  : 'bg-blue-700 text-white hover:bg-blue-800'
+              }`}
+            >
+              Add Follow-Up Client Reply <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+            <Link
+              to="/brief"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50"
+            >
+              Approved Brief
+            </Link>
+          </div>
         </div>
       ) : (
         <div className="space-y-4">
@@ -247,6 +282,31 @@ export const ConflictsPage: React.FC = () => {
           ))}
         </div>
       )}
+
+      {/* Flow Navigation */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
+        <Link
+          to="/updates"
+          className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
+        >
+          ← Back to Client Reply
+        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link
+            to="/diff"
+            className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-800 hover:bg-slate-50"
+          >
+            {stagedChangeCount > 0 ? `Open Scope Diff (${stagedChangeCount})` : 'Open Scope Diff'}
+          </Link>
+          <Link
+            to="/brief"
+            className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800"
+          >
+            <span>Approved Brief</span>
+            <ArrowRight className="w-4 h-4" />
+          </Link>
+        </div>
+      </div>
     </div>
   );
 };

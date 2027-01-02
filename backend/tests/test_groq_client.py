@@ -380,3 +380,41 @@ def test_brief_markdown_includes_categories_dependencies_and_checklist() -> None
     assert "### Non-Functional Requirements" in md
     assert "## Dependencies" in md
     assert "## Deliverables Checklist" in md
+
+
+def test_m4_reply_exclusion_matcher_edge_cases() -> None:
+    from app.services.m4_reconcile import _reply_hits_exclusion
+
+    excl = ["Customer accounts", "Saved addresses", "Order history portal", "Admin dashboard"]
+    # Non-contradicting / negated replies must NOT trigger false positives
+    assert _reply_hits_exclusion("We also want email order receipts after checkout.", excl) is None
+    assert _reply_hits_exclusion("No customer accounts needed, just send email receipts.", excl) is None
+    assert _reply_hits_exclusion("No accounts, saved addresses, or order tracking please.", excl) is None
+    assert _reply_hits_exclusion("We do not want login or customer accounts.", excl) is None
+    assert _reply_hits_exclusion("Keep guest flow without customer accounts or order history.", excl) is None
+    assert _reply_hits_exclusion("Send an admin email notification when a new order arrives.", excl) is None
+    # True contradictions MUST be caught (including inflections like save/saved)
+    assert _reply_hits_exclusion("Actually, customers should track their previous orders in their accounts.", excl) == "Customer accounts"
+    assert _reply_hits_exclusion("Let users save their shipping address for next time.", excl) == "Saved addresses"
+    assert _reply_hits_exclusion("Add login so buyers can check order history.", excl) == "Order history portal"
+    assert _reply_hits_exclusion("We need an admin dashboard for inventory updates.", excl) == "Admin dashboard"
+
+
+def test_m4_sla_deadline_conflict_guard() -> None:
+    from app.models.schemas import RequirementNode
+    from app.services.m4_reconcile import _detect_sla_conflict
+
+    req = RequirementNode(
+        requirement_id="REQ-03",
+        title="Fast delivery target",
+        description="Standard delivery SLA within 5 business days.",
+        category="non_functional",
+        source_quote="5 business days",
+        state="Confirmed",
+        approval_status="Approved",
+        quote_verified=True,
+    )
+    hit = _detect_sla_conflict("Actually, delivery must be same-day instead of 5 business days.", req)
+    assert hit == ("5 day", "same day")
+    assert _detect_sla_conflict("Yes, keep delivery within 5 business days.", req) is None
+    assert _detect_sla_conflict("Also send an automated email order receipt after checkout.", req) is None

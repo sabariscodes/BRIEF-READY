@@ -10,6 +10,7 @@ import {
 } from '../components/StatusBadges';
 import type { ReviewStatus } from '../types/briefready';
 import { evaluateInterpretationContext } from '../utils/decisionContext';
+import { formatReviewStatus } from '../utils/reviewLabels';
 
 export const ReadingsPage: React.FC = () => {
   const { activeProject, upsertProject, loadSeedDemo } = useProjectStore();
@@ -62,6 +63,23 @@ export const ReadingsPage: React.FC = () => {
     activeProject.version,
     activeProject.decisions
   );
+  const unclearReqs = candidateReqs.filter((r) => r.state === 'Unclear');
+  const openConflictCount = activeProject.conflicts.filter((c) => c.status === 'Open').length;
+  const resolvedUnclearCount = candidateReqs.filter((r) =>
+    activeProject.interpretations.some(
+      (i) => i.requirement_id === r.requirement_id && i.review_status !== 'Pending'
+    )
+  ).length;
+  const nextUnclearReq =
+    unclearReqs.find((r) => {
+      if (r.requirement_id === activeReqId) return false;
+      const interp = activeProject.interpretations.find(
+        (i) => i.requirement_id === r.requirement_id
+      );
+      return !interp || interp.review_status === 'Pending';
+    }) || null;
+  const isCurrentDecided =
+    currentInterp !== null && currentInterp.review_status !== 'Pending';
 
   const handleGenerate = async () => {
     if (!activeReqId) return;
@@ -114,7 +132,7 @@ export const ReadingsPage: React.FC = () => {
       upsertProject(res.project_context);
       setShowCustom(false);
       setNotice(
-        `Recorded human decision '${choice}' for ${activeReqId} (${res.project_context.version ? `v${res.project_context.version}` : ''}).`
+        `Recorded human decision '${choice}' (${formatReviewStatus(choice)}) for ${activeReqId}${res.project_context.version ? ` (v${res.project_context.version})` : ''}.`
       );
     } catch (err) {
       setError(extractApiError(err));
@@ -162,22 +180,95 @@ export const ReadingsPage: React.FC = () => {
       </div>
 
       <ErrorAlert error={error} />
+      <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-3 text-slate-700">
+          <span className="font-semibold text-slate-900">Decision Progress:</span>
+          <span>
+            <strong>{resolvedUnclearCount}</strong> decided
+          </span>
+          <span>•</span>
+          <span>
+            <strong>{unclearReqs.length}</strong> still unclear
+          </span>
+          {openConflictCount > 0 && (
+            <>
+              <span>•</span>
+              <Link to="/conflicts" className="font-semibold text-red-700 hover:underline">
+                {openConflictCount} open conflict(s)
+              </Link>
+            </>
+          )}
+        </div>
+        {nextUnclearReq && (
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedReqId(nextUnclearReq.requirement_id);
+              setNotice(null);
+            }}
+            className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline"
+          >
+            Jump to next unclear: {nextUnclearReq.requirement_id}
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+
       {notice && (
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-emerald-900 font-medium flex flex-wrap items-center justify-between gap-3">
           <span>{notice}</span>
           <div className="flex flex-wrap gap-2">
-            <Link
-              to={`/decisions?req=${activeReqId}`}
-              className="px-3 py-1 rounded bg-white border border-emerald-300 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
-            >
-              View Trade-Offs
-            </Link>
-            <Link
-              to="/updates"
-              className="inline-flex items-center gap-1 px-3 py-1 rounded bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800"
-            >
-              Next: Client Reply <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
+            {!isCurrentDecided ? (
+              <>
+                <Link
+                  to={`/decisions?req=${activeReqId}`}
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800"
+                >
+                  Compare Trade-Offs <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
+                <Link
+                  to="/updates"
+                  className="px-3 py-1 rounded bg-white border border-emerald-300 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+                >
+                  Client Reply
+                </Link>
+              </>
+            ) : nextUnclearReq ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedReqId(nextUnclearReq.requirement_id);
+                    setNotice(null);
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800"
+                >
+                  Next Unclear: {nextUnclearReq.requirement_id}{' '}
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+                <Link
+                  to={`/decisions?req=${activeReqId}`}
+                  className="px-3 py-1 rounded bg-white border border-emerald-300 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+                >
+                  View Trade-Offs
+                </Link>
+              </>
+            ) : (
+              <>
+                <Link
+                  to="/brief"
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800"
+                >
+                  View Approved Brief <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
+                <Link
+                  to="/updates"
+                  className="px-3 py-1 rounded bg-white border border-emerald-300 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+                >
+                  Add Client Reply
+                </Link>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -226,7 +317,7 @@ export const ReadingsPage: React.FC = () => {
                 Priority {currentInterp.scope_strip.priority_score_p.toFixed(2)}
               </span>
               <span className="px-2.5 py-1 rounded bg-slate-100 text-slate-700 border border-slate-200 font-medium">
-                Status: {currentInterp.review_status}
+                Status: {formatReviewStatus(currentInterp.review_status)}
               </span>
             </div>
           )}
@@ -481,6 +572,10 @@ export const ReadingsPage: React.FC = () => {
                 </button>
               </div>
             )}
+            <p className="text-[11px] text-slate-500 pt-1">
+              Choosing an option approves this requirement immediately and saves a new version.
+              Later client replies go through Conflicts and Scope Diff before merging.
+            </p>
           </div>
         </>
       )}
@@ -494,19 +589,71 @@ export const ReadingsPage: React.FC = () => {
           ← Back to Requirements
         </Link>
         <div className="flex flex-wrap gap-2">
-          <Link
-            to={activeReqId ? `/decisions?req=${activeReqId}` : '/decisions'}
-            className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-800 hover:bg-slate-50"
-          >
-            Open Decision Support
-          </Link>
-          <Link
-            to="/updates"
-            className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800"
-          >
-            <span>Next: Client Reply</span>
-            <ArrowRight className="w-4 h-4" />
-          </Link>
+          {!isCurrentDecided ? (
+            <>
+              <Link
+                to="/updates"
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-800 hover:bg-slate-50"
+              >
+                Client Reply
+              </Link>
+              <Link
+                to={activeReqId ? `/decisions?req=${activeReqId}` : '/decisions'}
+                className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800"
+              >
+                <span>Compare Trade-Offs</span>
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+            </>
+          ) : nextUnclearReq ? (
+            <>
+              <Link
+                to={activeReqId ? `/decisions?req=${activeReqId}` : '/decisions'}
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-800 hover:bg-slate-50"
+              >
+                Open Decision Support
+              </Link>
+              <Link
+                to="/updates"
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-800 hover:bg-slate-50"
+              >
+                Client Reply
+              </Link>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedReqId(nextUnclearReq.requirement_id);
+                  setNotice(null);
+                }}
+                className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800"
+              >
+                <span>Next Unclear: {nextUnclearReq.requirement_id}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </>
+          ) : (
+            <>
+              <Link
+                to={activeReqId ? `/decisions?req=${activeReqId}` : '/decisions'}
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-800 hover:bg-slate-50"
+              >
+                Open Decision Support
+              </Link>
+              <Link
+                to="/updates"
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-800 hover:bg-slate-50"
+              >
+                Add Client Reply
+              </Link>
+              <Link
+                to="/brief"
+                className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800"
+              >
+                <span>Next: Approved Brief</span>
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+            </>
+          )}
         </div>
       </div>
     </div>

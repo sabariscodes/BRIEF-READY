@@ -53,6 +53,7 @@ export const ScopeDiffPage: React.FC = () => {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [reviewer, setReviewer] = useState('Rajeswaran D');
   const [note, setNote] = useState('');
+  const [showUnchanged, setShowUnchanged] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -72,6 +73,10 @@ export const ScopeDiffPage: React.FC = () => {
   const genuineLines = diff
     ? diff.lines.filter((line) => line.change_type !== 'unchanged')
     : [];
+  const unchangedLines = diff
+    ? diff.lines.filter((line) => line.change_type === 'unchanged')
+    : [];
+  const displayedLines = showUnchanged && diff ? diff.lines : genuineLines;
   const hasGenuineChanges = genuineLines.length > 0;
 
   const handleComputeDiff = async () => {
@@ -290,24 +295,37 @@ export const ScopeDiffPage: React.FC = () => {
             </span>
           </div>
 
-          {selectableIds.length === 0 ? (
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-sm text-slate-700">
-              This diff contains no staged additions, modifications, or removals to approve.
-            </div>
-          ) : activeSelectedIds.length === 0 ? (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900">
-              No changes selected — nothing will be merged. Select at least one staged change before
-              clicking Approve Merge.
-            </div>
-          ) : (
-            <div className="text-xs font-medium text-slate-600">
-              {activeSelectedIds.length} of {selectableIds.length} staged change(s) selected for
-              approval.
-            </div>
-          )}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {selectableIds.length === 0 ? (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-700">
+                This diff contains no staged additions, modifications, or removals to approve.
+              </div>
+            ) : activeSelectedIds.length === 0 ? (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-sm text-amber-900">
+                No changes selected — nothing will be merged. Select at least one staged change before
+                clicking Approve Merge.
+              </div>
+            ) : (
+              <div className="text-xs font-medium text-slate-600">
+                {activeSelectedIds.length} of {selectableIds.length} staged change(s) selected for
+                approval.
+              </div>
+            )}
+            {unchangedLines.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowUnchanged((prev) => !prev)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                {showUnchanged
+                  ? `Hide unchanged (${unchangedLines.length})`
+                  : `Show unchanged (${unchangedLines.length})`}
+              </button>
+            )}
+          </div>
 
           <div className="space-y-2.5">
-            {genuineLines.map((line) => {
+            {displayedLines.map((line) => {
               const explanation = getChangeExplanation(line);
               return (
                 <div
