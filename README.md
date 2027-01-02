@@ -227,7 +227,7 @@ BriefReady deploys the React/Vite SPA (`frontend/dist`) and FastAPI backend (`ap
 | Member | Role |
 | --- | --- |
 | **Rajeswaran D** | Team Lead & Backend Architect — FastAPI, Pydantic v2 schemas, `quote_verified`, `P = 0.6B + 0.4D`, BQS & state invariants |
-| **Sachin Kanna S** | AI & NLP Pipeline Engineer — M1 extraction, M2 Two Readings, trade-off narratives & M4 reply contradiction parsing |
+| **Sachin Kanna M** | AI & NLP Pipeline Engineer — M1 extraction, M2 Two Readings, trade-off narratives & M4 reply contradiction parsing |
 | **Sabaris B** | Frontend & Interactive UI Lead — React/TypeScript/Tailwind UI, Reading Cards, Scope Strips, Conflict Cards, Scope Diff & Replay |
 | **Tharani N** | Product UX & Evaluation Lead — Non-binary decision UX, Scope-as-a-PR flow, privacy guardrails & 4-experiment evaluation |
 
