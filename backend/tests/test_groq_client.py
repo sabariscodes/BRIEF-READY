@@ -418,3 +418,79 @@ def test_m4_sla_deadline_conflict_guard() -> None:
     assert hit == ("5 day", "same day")
     assert _detect_sla_conflict("Yes, keep delivery within 5 business days.", req) is None
     assert _detect_sla_conflict("Also send an automated email order receipt after checkout.", req) is None
+
+
+def test_m1_quantified_business_days_stays_confirmed() -> None:
+    from app.models.schemas import RequirementNode
+    from app.services.m1_classification import _enforce_classification_rules
+
+    node = RequirementNode(
+        requirement_id="REQ-04",
+        title="Fast delivery SLA",
+        description="Deliver orders within 5 business days.",
+        category="non_functional",
+        source_quote="fast delivery within 5 business days",
+        state="Confirmed",
+        approval_status="Pending",
+        quote_verified=True,
+        ambiguous_terms=["fast"],
+    )
+    out, _ = _enforce_classification_rules(node)
+    assert out.state == "Confirmed"
+
+
+def test_graph_engine_multi_domain_and_seed_demo_parity() -> None:
+    from app.models.schemas import ReadingOption, RequirementNode
+    from app.services.graph_engine import compute_priority_metrics
+
+    # Seed Demo parity check (must stay 3/0 vs 10/6, B=0.5, D=0.7975, P=0.619)
+    seed_reqs = [
+        RequirementNode(requirement_id="REQ-01", title="Storefront", description="Catalog", category="functional", source_quote="x", state="Confirmed", implied_screens=2, implied_tables=1),
+        RequirementNode(requirement_id="REQ-02", title="Simple checkout", description="Checkout", category="functional", source_quote="x", state="Unclear", depends_on=["REQ-01"], implied_screens=1, implied_tables=0),
+        RequirementNode(requirement_id="REQ-03", title="Secure payments", description="Pay", category="non_functional", source_quote="x", state="Unclear", depends_on=["REQ-02"], implied_screens=1, implied_tables=1),
+        RequirementNode(requirement_id="REQ-04", title="Gateway", description="Refunds", category="constraint", source_quote="", state="Missing", depends_on=["REQ-02", "REQ-03"], implied_screens=2, implied_tables=1),
+        RequirementNode(requirement_id="REQ-05", title="Fast delivery", description="Load", category="non_functional", source_quote="x", state="Confirmed", depends_on=["REQ-01"], implied_screens=0, implied_tables=0),
+    ]
+    ra_seed = ReadingOption(
+        label="A",
+        interpretation_title="Guest Checkout (Lean Storefront)",
+        summary="Customers purchase without registering or logging in; basic shipping and payment only.",
+        implied_functionality=["Guest checkout with no registration", "Basic shopping cart", "One-time order confirmation email"],
+        scope_inclusions=["Guest checkout", "Basic shopping cart", "One-time confirmation"],
+        dependencies=["REQ-01"],
+    )
+    rb_seed = ReadingOption(
+        label="B",
+        interpretation_title="Account-Based Checkout (Multi-Role Platform)",
+        summary="Customer registration/login, saved addresses, order tracking, and admin refund dashboard.",
+        implied_functionality=["Customer registration and login", "Saved addresses & payment profiles", "Real-time order tracking & order history", "Admin inventory & refund dashboard"],
+        scope_inclusions=["Auth & profiles", "Saved addresses", "Order history", "Admin dashboard"],
+        dependencies=["REQ-01", "REQ-03"],
+    )
+    _, _, s_seed = compute_priority_metrics("REQ-02", ra_seed, rb_seed, seed_reqs)
+    assert (s_seed.reading_a_screens, s_seed.reading_a_tables, s_seed.reading_a_dependencies) == (3, 0, 3)
+    assert (s_seed.reading_b_screens, s_seed.reading_b_tables, s_seed.reading_b_dependencies) == (10, 6, 4)
+    assert s_seed.blocking_impact_b == 0.5
+    assert s_seed.scope_divergence_d == 0.7975
+    assert s_seed.priority_score_p == 0.619
+
+    # Healthcare Performance non-functional: Reading B (CDN/load balancing/caching) MUST outsize lean A
+    h_reqs = [RequirementNode(requirement_id="REQ-02", title="Fast performance", description="Fast portal", category="non_functional", source_quote="fast", state="Unclear", implied_screens=0, implied_tables=0)]
+    ha = ReadingOption(
+        label="A",
+        interpretation_title="Baseline Fast Performance",
+        summary="Single-server portal; does not include caching or load balancing.",
+        implied_functionality=["Basic page rendering", "Database indexing"],
+        scope_inclusions=["Single-server deployment"],
+    )
+    hb = ReadingOption(
+        label="B",
+        interpretation_title="Comprehensive Performance Engineering",
+        summary="CDN, load balancing, Redis caching, auto-scaling, and monitoring with audit log.",
+        implied_functionality=["CDN static delivery", "Load balancing cluster", "Redis caching layer", "Observability monitoring", "Audit log telemetry"],
+        scope_inclusions=["Auto-scaling infrastructure", "Caching", "CDN"],
+    )
+    _, _, s_health = compute_priority_metrics("REQ-02", ha, hb, h_reqs)
+    assert s_health.reading_b_screens > s_health.reading_a_screens
+    assert s_health.reading_b_tables > s_health.reading_a_tables
+

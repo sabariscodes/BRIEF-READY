@@ -5,7 +5,7 @@
   "functions": {
     "api/index.py": {
       "maxDuration": 60,
-      "excludeFiles": "{frontend/node_modules/**,frontend/src/**,backend/tests/**,reports/**}"
+      "excludeFiles": "{frontend/node_modules/**,frontend/src/**,backend/tests/**,docs/**,reports/**}"
     }
   },
   "rewrites": [

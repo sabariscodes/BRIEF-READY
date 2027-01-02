@@ -204,9 +204,9 @@ export function buildSeedDemoProject(): SharedProjectContext {
       {
         requirement_id: 'REQ-02',
         interpretation_id: 'INT-01',
-        priority_score: 0.64,
+        priority_score: 0.619,
         blocking_impact_b: 0.5,
-        scope_divergence_d: 0.85,
+        scope_divergence_d: 0.7975,
         weights_used: {
           requirement_alignment: 0.25,
           technical_feasibility: 0.2,

@@ -45,7 +45,8 @@ _AMBIGUOUS_TERM_RE = re.compile(
 )
 
 _QUANTIFIED_CRITERIA_RE = re.compile(
-    r"\b(\d+\s*(ms|s|sec|seconds?|min|minutes?|hr|hours?|days?|weeks?|months?|%|mb|gb|users?|concurrent)|"
+    r"\b(same[-\s]?day|next[-\s]?day|24/7|"
+    r"\d+\s*(?:business\s+)?(?:ms|s|sec|seconds?|min|minutes?|hr|hours?|days?|weeks?|months?|%|mb|gb|users?|concurrent)|"
     r"pci[- ]?dss|hipaa|gdpr|wcag|aes[- ]?\d+|tls\s*1\.\d)\b",
     re.IGNORECASE,
 )

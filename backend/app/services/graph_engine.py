@@ -25,6 +25,14 @@ _HIGH_SCOPE_TERMS: tuple[tuple[tuple[str, ...], int, int], ...] = (
     (("catalog", "catalogue", "product", "search", "filter"), 2, 1),
     (("cart",), 1, 0),
     (("role", "permission", "rbac", "multi-tenant"), 1, 1),
+    # Multi-domain scope terms (Healthcare, Fintech, EdTech, Infra, Design System)
+    (("appointment", "booking", "prescription", "clinic", "patient", "doctor", "ehr"), 2, 1),
+    (("sms", "reminder", "webhook", "email queue"), 1, 1),
+    (("receipt", "expense", "approval workflow", "budget", "reimbursement", "csv", "export"), 2, 1),
+    (("video", "course", "quiz", "certificate", "lesson", "lms"), 2, 1),
+    (("cdn", "load balanc", "auto-scal", "autoscal", "multi-region", "replication", "clustering"), 1, 1),
+    (("caching", "redis", "queue", "worker", "monitoring", "observability", "audit log", "audit trail", "telemetry"), 1, 1),
+    (("design system", "component library", "storybook", "multi-language", "i18n", "localization", "theming"), 2, 0),
 )
 
 
@@ -36,7 +44,7 @@ def _positive_capability_corpus(parts: list[str]) -> str:
             continue
         for sentence in re.split(r"[.;\n]+", raw_part):
             trimmed = re.split(
-                r"\b(?:without|instead of|rather than|excludes?|excluding|except)\b",
+                r"\b(?:without|instead of|rather than|excludes?|excluding|except|does not include|do not include|not included|out of scope|deferred|avoids?)\b",
                 sentence,
                 maxsplit=1,
                 flags=re.IGNORECASE,
@@ -46,7 +54,7 @@ def _positive_capability_corpus(parts: list[str]) -> str:
             # Drop negated clauses inside a sentence (e.g. "no login or registration")
             # while keeping affirmative words before "with no ..."
             trimmed = re.split(
-                r"\bwith\s+no\b|\bno\s+(?:customer\s+)?(?:accounts?|login|registration|signup|order|saved|admin|auth)\b|\bzero\s+\w+",
+                r"\bwith\s+no\b|\bno\s+(?:\w+\s+)?(?:accounts?|login|registration|signup|order|saved|admin|auth|dashboards?|profiles?|analytics?|tracking|history|export|caching|cdn|scaling|tables?)\b|\bzero\s+\w+",
                 trimmed,
                 maxsplit=1,
                 flags=re.IGNORECASE,
